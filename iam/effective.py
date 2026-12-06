@@ -14,6 +14,7 @@ COMMERCE_CATALOG_PERMISSIONS = {
 }
 OPERATIONS_PERMISSIONS = {'operations.read', 'operations.write', 'operations.manage'}
 LEVELUP_PERMISSIONS = {'business_hub:read', 'business_hub:write'}
+SMART_HOME_PERMISSIONS = {'smart_home.home.create'}
 HUMAN_RESOURCE_PERMISSIONS = {
     'storage': STORAGE_PERMISSIONS,
     'arna-commerce': COMMERCE_DEVICE_PERMISSIONS | COMMERCE_CATALOG_PERMISSIONS,
