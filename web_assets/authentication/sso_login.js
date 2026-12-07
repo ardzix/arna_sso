@@ -73,7 +73,9 @@
             return;
         }
         if (typeof data.access !== "string" || !data.access) throw new Error("SSO tidak mengembalikan sesi yang valid.");
-        const session = await request("/login/session/", config.pkce || {}, data.access);
+        const session = await request("/login/session/", {
+            ...(config.pkce || {}), remember_me: el("rememberMe").checked === true,
+        }, data.access);
         if (typeof session.redirect_url !== "string") throw new Error("SSO tidak mengembalikan tujuan masuk.");
         window.location.assign(session.redirect_url);
     }

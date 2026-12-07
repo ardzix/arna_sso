@@ -18,6 +18,7 @@ from rest_framework.test import APIClient, APITransactionTestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
 from authentication.models import SSOAllowedRedirectURI, SmartHomeRefreshCredential, SmartHomeRefreshFamily, User
+from authentication.browser_auth import stamp_browser_auth
 from authentication.smart_home_proof import SMART_HOME_CLIENT_ID
 from organization.models import Organization, OrganizationMember
 
@@ -62,7 +63,7 @@ class SmartHomeRefreshIndependentTests(APITransactionTestCase):
         else:
             central_browser.get("/login/", params)
             grant = central_browser.post(reverse("sso_browser_session"), params, content_type="application/json",
-                                         HTTP_AUTHORIZATION="Bearer " + str(AccessToken.for_user(self.user)),
+                                         HTTP_AUTHORIZATION="Bearer " + stamp_browser_auth(AccessToken.for_user(self.user), self.user),
                                          HTTP_X_CSRFTOKEN=central_browser.cookies["csrftoken"].value,
                                          HTTP_ORIGIN="https://sso.arnatech.id")
             self.assertEqual(grant.status_code, 200, grant.content)

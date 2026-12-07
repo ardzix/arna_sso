@@ -8,6 +8,7 @@ from rest_framework_simplejwt.tokens import AccessToken
 from authentication.models import SSOAllowedRedirectURI, User
 from authentication.serializers import MyTokenObtainPairSerializer, PreAuthTokenSerializer
 from authentication.sso_views import SSO_BROWSER_COOKIE
+from authentication.browser_auth import stamp_browser_auth
 
 
 class SSOLoginPageTests(TestCase):
@@ -21,7 +22,7 @@ class SSOLoginPageTests(TestCase):
         self.complete = reverse('sso_browser_session')
 
     def access(self):
-        return MyTokenObtainPairSerializer.get_token(self.user).access_token
+        return stamp_browser_auth(MyTokenObtainPairSerializer.get_token(self.user).access_token, self.user)
 
     def finish(self, payload=None, token=None, csrf=True):
         if csrf and 'csrftoken' not in self.browser.cookies:

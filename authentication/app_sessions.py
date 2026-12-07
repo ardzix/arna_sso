@@ -17,6 +17,7 @@ from rest_framework.throttling import SimpleRateThrottle
 
 from authentication.models import SSOAppSession, SSOAuthorizationCode, SSOAllowedRedirectURI
 from authentication.serializers import MyTokenObtainPairSerializer
+from authentication.remember_me import browser_session_valid, revoke_browser
 from authentication.sso_views import (
     SSOTokenExchangeSerializer, _browser_fingerprint, _challenge_from_verifier,
     _is_redirect_allowed,
@@ -44,8 +45,7 @@ def failure(detail="Your SSO session has ended. Please sign in again.", status=4
 
 def central_session(key, user):
     store = SessionStore(session_key=key)
-    valid = (user.is_active and store.get("browser_user") == str(user.pk)
-             and constant_time_compare(store.get("auth_fingerprint", ""), _browser_fingerprint(user)))
+    valid = browser_session_valid(store, user)
     return store if valid else None
 
 
@@ -129,11 +129,16 @@ class AppSessionRevokeView(AppSessionResolveView):
         client_id = request.data.get("client_id") if isinstance(request.data, dict) else None
         if len(raw) != 64 or client_id not in APP_CLIENTS:
             return failure()
-        app = SSOAppSession.objects.filter(credential_hash=SSOAuthorizationCode.hash_code(raw), client_id=client_id,
-                                           revoked_at__isnull=True, expires_at__gt=timezone.now()).first()
+        query = SSOAppSession.objects.filter(credential_hash=SSOAuthorizationCode.hash_code(raw), client_id=client_id,
+                                            revoked_at__isnull=True)
+        # An expired app credential may still end its remembered browser family;
+        # it can never resolve, create a grant, or authenticate another request.
+        if request.data.get("all") is not True:
+            query = query.filter(expires_at__gt=timezone.now())
+        app = query.first()
         if not app:
             return failure()
         SSOAppSession.objects.filter(pk=app.pk, revoked_at__isnull=True).update(revoked_at=timezone.now())
         if request.data.get("all") is True:
-            SessionStore(session_key=app.browser_session_key).delete()
+            revoke_browser(app.browser_session_key)
         return Response({"logged_out": True})

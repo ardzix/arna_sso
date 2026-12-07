@@ -18,6 +18,7 @@ from django.conf import settings
 from fido2.utils import websafe_decode, websafe_encode
 from fido2.webauthn import (
     AttestedCredentialData,
+    UserVerificationRequirement,
 )
 
 # django-passkeys helpers
@@ -34,6 +35,7 @@ from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 
 from authentication.serializers import MyTokenObtainPairSerializer
+from authentication.browser_auth import stamp_browser_auth
 from authentication.signals import user_logged_in
 from user_profile.models import UserProfile
 
@@ -258,7 +260,7 @@ class PasskeyLoginBeginView(APIView):
                             "timeout": 60000,
                             "rpId": "localhost",
                             "allowCredentials": [],
-                            "userVerification": "preferred"
+                            "userVerification": "required"
                         }
                     }
                 }
@@ -269,7 +271,7 @@ class PasskeyLoginBeginView(APIView):
         try:
             enable_json_mapping()
             server = getServer(request)
-            auth_data, state = server.authenticate_begin()
+            auth_data, state = server.authenticate_begin(user_verification=UserVerificationRequirement.REQUIRED)
             request.session[LOGIN_STATE_KEY] = state
             request.session.save()
             return Response(dict(auth_data), status=status.HTTP_200_OK)
@@ -289,7 +291,7 @@ class PasskeyLoginCompleteView(APIView):
     """
     Step 2 of passkey login.
     Verifies the WebAuthn assertion and issues JWT tokens directly (MFA skipped —
-    passkeys are phishing-resistant strong 2FA by nature).
+    only after required authenticator user verification (biometric or PIN).
     """
     permission_classes = [AllowAny]
     authentication_classes = []
@@ -299,8 +301,8 @@ class PasskeyLoginCompleteView(APIView):
         operation_description=(
             "Complete passkey login and receive JWT tokens.\n\n"
             "Send the raw output of `navigator.credentials.get()` as the request body.\n\n"
-            "**MFA is skipped** — passkeys are a phishing-resistant authenticator "
-            "equivalent to a hardware 2FA token.\n\n"
+            "Authenticator user verification (PIN or biometric) is required. "
+            "A verified passkey completes authentication without a separate TOTP step.\n\n"
             "**Note:** The session cookie from the begin step must be included "
             "(browsers do this automatically). This endpoint does **not** require "
             "an Authorization header."
@@ -374,6 +376,8 @@ class PasskeyLoginCompleteView(APIView):
             credentials = [AttestedCredentialData(websafe_decode(key.token))]
 
             state = request.session.pop(LOGIN_STATE_KEY)
+            if state.get("user_verification") != UserVerificationRequirement.REQUIRED:
+                return Response({"error": "Mulai ulang login passkey untuk verifikasi PIN atau biometrik."}, status=400)
 
             # Verify the assertion — raises on failure
             server.authenticate_complete(state, credentials=credentials, response=data)
@@ -408,7 +412,7 @@ class PasskeyLoginCompleteView(APIView):
             return Response(
                 {
                     "refresh": str(refresh),
-                    "access": str(refresh.access_token),
+                    "access": stamp_browser_auth(refresh.access_token, user),
                     "email": user.email,
                     "full_name": full_name,
                 },

@@ -1,3 +1,4 @@
+from authentication.browser_auth import stamp_browser_auth
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -415,7 +416,7 @@ class WAVerifyOTPView(APIView):
             return Response(
                 {
                     "refresh": str(refresh),
-                    "access": str(refresh.access_token),
+                    "access": stamp_browser_auth(refresh.access_token, user),
                 },
                 status=status.HTTP_200_OK
             )
