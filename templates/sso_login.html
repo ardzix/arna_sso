@@ -144,6 +144,10 @@
         .actions a { color: var(--primary-dark); text-align: center; }
         .hint { margin: 8px 0 0; font-size: 13px; }
         .google { display: flex; justify-content: center; margin-top: 10px; min-height: 40px; }
+        .remember-choice { margin-top: 18px; }
+        .remember-choice label { display: flex; align-items: flex-start; gap: 10px; margin: 0; font-weight: 400; line-height: 1.4; cursor: pointer; }
+        .remember-choice input { flex: 0 0 18px; width: 18px; height: 18px; margin: 1px 0 0; padding: 0; accent-color: var(--primary); }
+        .remember-choice .hint { margin: 5px 0 0 28px; }
         button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
             outline: 2px solid var(--primary-dark); outline-offset: 2px;
         }
@@ -162,6 +166,11 @@
             <form method="post" action="{% url 'sso_browser_logout' %}">
                 {% csrf_token %}
                 <button class="secondary" type="submit">Keluar dari Arna SSO</button>
+            </form>
+            <form method="post" action="{% url 'sso_browser_logout' %}">
+                {% csrf_token %}
+                <input type="hidden" name="all" value="true">
+                <button class="secondary" type="submit">Keluar dari semua perangkat</button>
             </form>
         {% else %}
             <p>Pilih metode untuk masuk ke akun Anda.</p>
@@ -212,6 +221,13 @@
                 <button class="primary" type="submit">Verifikasi MFA</button>
                 <button id="cancelMfa" class="secondary" type="button">Kembali ke pilihan login</button>
             </form>
+            <div class="remember-choice">
+                <label for="rememberMe">
+                    <input id="rememberMe" name="remember_me" type="checkbox" aria-describedby="rememberMeHelp">
+                    <span>Ingat saya di perangkat ini</span>
+                </label>
+                <p id="rememberMeHelp" class="hint">Gunakan hanya di perangkat pribadi. Maksimal 30 hari.</p>
+            </div>
             <div id="status" class="status" role="status" aria-live="polite"></div>
             {{ login_config|json_script:"sso-login-config" }}
             <script src="{% static 'authentication/sso_login.js' %}" defer></script>

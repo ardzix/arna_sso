@@ -10,6 +10,7 @@ from rest_framework_simplejwt.tokens import AccessToken
 from authentication.models import SSOAllowedRedirectURI, SSOAppSession, SSOAuthorizationCode, User
 from authentication.serializers import MyTokenObtainPairSerializer
 from authentication.sso_views import SSO_BROWSER_COOKIE, _challenge_from_verifier
+from authentication.browser_auth import stamp_browser_auth
 from organization.models import Organization, OrganizationMember
 
 
@@ -20,7 +21,7 @@ class AppSessionTests(TestCase):
         self.params = dict(client_id="arna-account", redirect_uri="https://account.arnatech.id/api/auth/callback",
                            code_challenge=_challenge_from_verifier("v"*64, "S256"), code_challenge_method="S256", state="test-state")
         self.browser.get("/login/")
-        token = MyTokenObtainPairSerializer.get_token(self.user).access_token
+        token = stamp_browser_auth(MyTokenObtainPairSerializer.get_token(self.user).access_token, self.user)
         self.assertEqual(self.browser.post("/login/session/", {}, content_type="application/json",
             HTTP_AUTHORIZATION="Bearer "+str(token), HTTP_X_CSRFTOKEN=self.browser.cookies["csrftoken"].value,
             HTTP_ORIGIN="https://sso.arnatech.id").status_code, 200)
@@ -125,7 +126,7 @@ class AppSessionTests(TestCase):
     def test_fresh_login_with_pkce_binds_code_before_returning(self):
         self.browser.cookies.clear()
         self.browser.get("/login/", self.params)
-        token = MyTokenObtainPairSerializer.get_token(self.user).access_token
+        token = stamp_browser_auth(MyTokenObtainPairSerializer.get_token(self.user).access_token, self.user)
         response = self.browser.post("/login/session/", self.params, content_type="application/json",
             HTTP_AUTHORIZATION="Bearer "+str(token), HTTP_X_CSRFTOKEN=self.browser.cookies["csrftoken"].value,
             HTTP_ORIGIN="https://sso.arnatech.id")

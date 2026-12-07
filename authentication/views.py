@@ -1,3 +1,4 @@
+from authentication.browser_auth import stamp_browser_auth
 import pyotp
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -525,7 +526,7 @@ class MFAAwareLoginView(APIView):
                 return Response(
                     {
                         "refresh": str(refresh),
-                        "access": str(refresh.access_token),
+                        "access": stamp_browser_auth(refresh.access_token, user),
                     },
                     status=status.HTTP_200_OK,
                 )
@@ -595,7 +596,7 @@ class MFAVerifyView(APIView):
             return mfa_failure(error, wait)
         user.refresh_from_db()
         refresh = MyTokenObtainPairSerializer.get_token(user)
-        return Response({"refresh": str(refresh), "access": str(refresh.access_token)})
+        return Response({"refresh": str(refresh), "access": stamp_browser_auth(refresh.access_token, user)})
 
 
 def mfa_failure(error, wait=None):
@@ -880,7 +881,7 @@ class GoogleLoginView(APIView):
             return Response(
                 {
                     "refresh": str(refresh),
-                    "access": str(refresh.access_token),
+                    "access": stamp_browser_auth(refresh.access_token, user),
                     "email":email,
                     "full_name": profile.full_name,
                 },

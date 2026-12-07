@@ -331,6 +331,43 @@ class SSOAppSession(models.Model):
     revoked_at = models.DateTimeField(null=True, blank=True)
 
 
+class UserBrowserSecurityState(models.Model):
+    """A revocation generation also invalidates legacy central browser sessions."""
+    user = models.OneToOneField(User, primary_key=True, on_delete=models.CASCADE)
+    generation = models.PositiveBigIntegerField(default=0)
+
+
+class RememberBrowserFamily(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    fingerprint = models.CharField(max_length=64)
+    created_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField(db_index=True)
+    last_used_at = models.DateTimeField(default=timezone.now)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+
+class RememberBrowserCredential(models.Model):
+    credential_hash = models.CharField(max_length=64, primary_key=True)
+    family = models.ForeignKey(RememberBrowserFamily, on_delete=models.CASCADE)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("family",), condition=models.Q(consumed_at__isnull=True),
+                                              name="remember_one_live_credential")]
+
+
+class RememberBrowserBinding(models.Model):
+    """Retained after Django expires a session so logout can revoke its family."""
+    browser_session_key = models.CharField(max_length=40, primary_key=True)
+    family = models.ForeignKey(RememberBrowserFamily, on_delete=models.CASCADE)
+
+
+class RememberLoginProofUse(models.Model):
+    proof_hash = models.CharField(max_length=64, primary_key=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+
 class SmartHomeRefreshFamily(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(User, on_delete=models.CASCADE)

@@ -29,6 +29,12 @@ from authentication.crm_proof import CRM_CLIENT_ID, crm_dashboard_proof
 from authentication.smart_home_proof import SMART_HOME_CLIENT_ID
 from authentication.smart_home_refresh import exchange_smart_home
 from authentication.redirect_policy import is_http_loopback_redirect
+from authentication.remember_me import (
+    REMEMBER_COOKIE, browser_session_valid, clear_browser_cookies, consume_interactive_proof,
+    create_browser_session, issue_remember, restore_browser, revoke_all_browsers, revoke_browser,
+    set_browser_cookie, set_remember_cookie,
+)
+from django.db import transaction
 
 PKCE_ALLOWED_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
@@ -103,6 +109,8 @@ def _browser_params(values):
     if not serializer.is_valid():
         raise serializers.ValidationError("Tautan masuk aplikasi tidak valid. Mulai kembali dari aplikasi.")
     data = serializer.validated_data
+    if data["code_challenge_method"] != "S256":
+        raise serializers.ValidationError("Masuk melalui browser memerlukan S256 PKCE.")
     callback = urlsplit(data["redirect_uri"])
     local = is_http_loopback_redirect(data["redirect_uri"])
     if (callback.scheme != "https" and not local) or callback.username or callback.password or callback.fragment:
@@ -131,7 +139,7 @@ def _browser_user(request):
     if not user_id:
         return None
     user = User.objects.filter(pk=user_id, is_active=True).first()
-    if user and constant_time_compare(store.get("auth_fingerprint", ""), _browser_fingerprint(user)):
+    if user and browser_session_valid(store, user):
         return user
     return None
 
@@ -147,10 +155,28 @@ def sso_login_page(request):
     except serializers.ValidationError as exc:
         params, error = None, str(exc.detail[0])
     user = _browser_user(request) if not error else None
+    restored = None
+    if not error and user is None:
+        restored = restore_browser(request.COOKIES.get(REMEMBER_COOKIE, ""))
+        if restored.state == "race":
+            response = render(request, "sso_login.html", {
+                "browser_user": None,
+                "login_error": "Sesi sedang dipulihkan di tab lain. Muat ulang halaman ini.",
+                "login_config": {"pkce": params},
+            }, status=409)
+            return response
+        if restored.state == "restored":
+            user = restored.user
+            rotate_token(request)
     if user and params:
-        result = _issue_authorization_code(user, params, browser_session_key=request.COOKIES[SSO_BROWSER_COOKIE])
+        browser_key = restored.store.session_key if restored and restored.state == "restored" else request.COOKIES[SSO_BROWSER_COOKIE]
+        result = _issue_authorization_code(user, params, browser_session_key=browser_key)
         if result.status_code == 201:
-            return HttpResponseRedirect(result.data["redirect_url"])
+            response = HttpResponseRedirect(result.data["redirect_url"])
+            if restored and restored.state == "restored":
+                set_browser_cookie(response, restored.store)
+                set_remember_cookie(response, restored.credential, restored.expires_at)
+            return response
         error = result.data["error"]
     response = render(request, "sso_login.html", {
         "browser_user": user, "login_error": error,
@@ -159,6 +185,9 @@ def sso_login_page(request):
     }, status=400 if error else 200)
     response["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
     response["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if restored and restored.state == "restored":
+        set_browser_cookie(response, restored.store)
+        set_remember_cookie(response, restored.credential, restored.expires_at)
     return response
 
 
@@ -178,26 +207,29 @@ class SSOBrowserSessionView(APIView):
             raise PermissionDenied("A human SSO login is required.")
         if not isinstance(request.data, dict):
             raise serializers.ValidationError("Expected a JSON object.")
+        remembered = request.data.get("remember_me", False)
+        if type(remembered) is not bool:
+            raise serializers.ValidationError({"remember_me": "Expected true or false."})
         params = _browser_params(request.data)
-        previous = _browser_store(request)
-        store = SessionStore()
-        store["browser_user"] = str(request.user.pk)
-        store["auth_fingerprint"] = _browser_fingerprint(request.user)
-        store.set_expiry(SSO_BROWSER_SECONDS)
-        store.create()
-        destination = "/login/"
-        if params:
-            result = _issue_authorization_code(request.user, params, browser_session_key=store.session_key)
-            if result.status_code != 201:
-                store.delete()
-                return result
-            destination = result.data["redirect_url"]
-        if previous.session_key:
-            previous.delete()
+        with transaction.atomic():
+            generation = consume_interactive_proof(request.user, token)
+            store = create_browser_session(request.user, generation=generation)
+            destination = "/login/"
+            if params:
+                result = _issue_authorization_code(request.user, params, browser_session_key=store.session_key)
+                if result.status_code != 201:
+                    transaction.set_rollback(True)
+                    return result
+                destination = result.data["redirect_url"]
+            revoke_browser(request.COOKIES.get(SSO_BROWSER_COOKIE, ""), request.COOKIES.get(REMEMBER_COOKIE, ""))
+            remembered_credential = issue_remember(request.user, store) if remembered else None
         rotate_token(request)
         response = Response({"redirect_url": destination})
-        response.set_cookie(SSO_BROWSER_COOKIE, store.session_key, max_age=SSO_BROWSER_SECONDS,
-                            secure=True, httponly=True, samesite="Lax", path="/")
+        set_browser_cookie(response, store)
+        if remembered_credential:
+            set_remember_cookie(response, *remembered_credential)
+        else:
+            response.delete_cookie(REMEMBER_COOKIE, path="/", samesite="Lax")
         return response
 
 
@@ -208,12 +240,20 @@ class SSOBrowserLogoutView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
-        store = _browser_store(request)
-        if store.session_key:
-            store.delete(store.session_key)
+        if not isinstance(request.data, dict):
+            raise serializers.ValidationError("Expected a JSON object.")
+        all_devices = request.data.get("all", False)
+        if not (type(all_devices) is bool or (type(all_devices) is str and all_devices in ("true", "false"))):
+            raise serializers.ValidationError({"all": "Expected true or false."})
+        if all_devices is True or all_devices == "true":
+            user = _browser_user(request)
+            if user is None:
+                raise PermissionDenied("Masuk kembali sebelum keluar dari semua perangkat.")
+            revoke_all_browsers(user)
+        revoke_browser(request.COOKIES.get(SSO_BROWSER_COOKIE, ""), request.COOKIES.get(REMEMBER_COOKIE, ""))
         rotate_token(request)
         response = HttpResponseRedirect("/login/")
-        response.delete_cookie(SSO_BROWSER_COOKIE, path="/", samesite="Lax")
+        clear_browser_cookies(response)
         return response
 
 
