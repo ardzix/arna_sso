@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Arna SSO Login</title>
+    <script src="{% static 'authentication/sso_theme.js' %}"></script>
     <style>
         :root {
             color-scheme: light;
@@ -17,6 +18,52 @@
             --primary-dark: #084db5;
             --danger: #b42318;
             --ok: #067647;
+            --input: #ffffff;
+            --secondary: #edf3ff;
+            --method: #f2f5fa;
+            --selected: #e0ecff;
+            --primary-hover: #084db5;
+            --shadow: rgba(23, 32, 51, 0.08);
+        }
+
+        :root[data-theme="dark"] {
+            color-scheme: dark;
+            --bg: #0b1120;
+            --panel: #111c2f;
+            --text: #e8edf6;
+            --muted: #aab9d0;
+            --line: #33435c;
+            --primary: #176bd8;
+            --primary-dark: #9bc2ff;
+            --danger: #ffb4ab;
+            --ok: #7fdfb5;
+            --input: #0f1a2d;
+            --secondary: #1c3151;
+            --method: #1b293f;
+            --selected: #253d63;
+            --primary-hover: #0d5fce;
+            --shadow: rgba(0, 0, 0, 0.3);
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root:not([data-theme="light"]) {
+                color-scheme: dark;
+                --bg: #0b1120;
+                --panel: #111c2f;
+                --text: #e8edf6;
+                --muted: #aab9d0;
+                --line: #33435c;
+                --primary: #176bd8;
+                --primary-dark: #9bc2ff;
+                --danger: #ffb4ab;
+                --ok: #7fdfb5;
+                --input: #0f1a2d;
+                --secondary: #1c3151;
+                --method: #1b293f;
+                --selected: #253d63;
+                --primary-hover: #0d5fce;
+                --shadow: rgba(0, 0, 0, 0.3);
+            }
         }
 
         * {
@@ -26,6 +73,7 @@
         body {
             margin: 0;
             min-height: 100vh;
+            min-height: 100svh;
             display: grid;
             place-items: center;
             padding: 24px;
@@ -40,8 +88,15 @@
             border: 1px solid var(--line);
             border-radius: 8px;
             padding: 28px;
-            box-shadow: 0 16px 44px rgba(23, 32, 51, 0.08);
+            box-shadow: 0 16px 44px var(--shadow);
         }
+
+        .login-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+        .login-header h1 { margin: 0; }
+        .theme-picker { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+        .theme-picker label { margin: 0; font-size: 13px; color: var(--muted); }
+        .theme-picker select { width: auto; min-width: 110px; }
+        a { color: var(--primary-dark); }
 
         h1 {
             margin: 0 0 8px;
@@ -69,6 +124,8 @@
             border-radius: 6px;
             padding: 0 12px;
             font-size: 15px;
+            background: var(--input);
+            color: var(--text);
         }
 
         button {
@@ -94,12 +151,12 @@
         }
 
         .primary:hover:not(:disabled) {
-            background: var(--primary-dark);
+            background: var(--primary-hover);
         }
 
         .secondary {
             margin-top: 10px;
-            background: #edf3ff;
+            background: var(--secondary);
             color: var(--primary-dark);
         }
 
@@ -138,8 +195,8 @@
 
         [hidden] { display: none !important; }
         .method-picker { display: flex; gap: 8px; margin: 8px 0 12px; }
-        .method-picker button { background: #f2f5fa; color: var(--text); }
-        .method-picker button[aria-pressed="true"] { background: #e0ecff; color: var(--primary-dark); }
+        .method-picker button { background: var(--method); color: var(--text); }
+        .method-picker button[aria-pressed="true"] { background: var(--selected); color: var(--primary-dark); }
         .actions { margin-top: 12px; display: grid; gap: 8px; }
         .actions a { color: var(--primary-dark); text-align: center; }
         .hint { margin: 8px 0 0; font-size: 13px; }
@@ -156,7 +213,17 @@
 </head>
 <body>
     <main>
-        <h1>Arna SSO</h1>
+        <header class="login-header">
+            <h1>Arna SSO</h1>
+            <div class="theme-picker">
+                <label for="themePreference">Tema</label>
+                <select id="themePreference" disabled>
+                    <option value="system">Sistem</option>
+                    <option value="light">Terang</option>
+                    <option value="dark">Gelap</option>
+                </select>
+            </div>
+        </header>
         {% if login_error %}
             <p class="error" role="alert">{{ login_error }}</p>
             <a href="{% url 'sso_login_page' %}">Masuk langsung ke Arna SSO</a>
