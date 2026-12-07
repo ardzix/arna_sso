@@ -132,8 +132,18 @@ class ServiceTokenView(APIView):
             token["token_type"] = "service"
             token["scope"] = "crm.website_chat"
             token["tenant_id"] = str(service.tenant_id)
-        expires_in = 300 if service.scopes in (["sso.whatsapp.register"], ["sso.device.introspect"]) else settings.SERVICE_ACCESS_TOKEN_LIFETIME_MINUTES * 60
-        return Response({"access": str(token), "token_type": "Bearer", "expires_in": expires_in})
+        if "sso.smart_home.membership" in service.scopes:
+            if service.scopes != ["sso.smart_home.membership"] or service.audiences != ["arna-sso-smart-home"]:
+                return Response({"error": "Smart Home membership requires a dedicated service account."}, status=400)
+            token["token_type"] = "service"
+            token["tenant_id"] = str(service.tenant_id) if service.tenant_id else None
+            token.set_exp(lifetime=timedelta(minutes=5))
+        expires_in = 300 if service.scopes in (["sso.whatsapp.register"], ["sso.device.introspect"], ["sso.smart_home.membership"]) else settings.SERVICE_ACCESS_TOKEN_LIFETIME_MINUTES * 60
+        encoded = str(token)
+        if service.scopes == ["sso.smart_home.membership"]:
+            from .smart_home_proof import encode_resource_token
+            encoded = encode_resource_token(token)
+        return Response({"access": encoded, "token_type": "Bearer", "expires_in": expires_in})
 
 class RegisterView(APIView):
     permission_classes = [AllowAny]  # Allow unauthenticated users to register

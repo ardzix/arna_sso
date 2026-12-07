@@ -6,7 +6,7 @@ DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memor
 if os.environ.get("GIFT_TEST_POSTGRES_HOST"):
     DATABASES = {"default": {
         "ENGINE": "django.db.backends.postgresql", "NAME": "ols_gift_isolated",
-        "HOST": os.environ["GIFT_TEST_POSTGRES_HOST"], "USER": "postgres",
+        "HOST": os.environ["GIFT_TEST_POSTGRES_HOST"], "USER": os.environ.get("GIFT_TEST_POSTGRES_USER", "postgres"),
         "PASSWORD": os.environ["GIFT_TEST_POSTGRES_PASSWORD"],
         "PORT": os.environ.get("GIFT_TEST_POSTGRES_PORT", "5432"),
     }}

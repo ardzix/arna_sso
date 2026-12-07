@@ -26,6 +26,7 @@ from authentication.models import SSOAllowedRedirectURI, SSOAuthorizationCode, U
 from authentication.serializers import MyTokenObtainPairSerializer
 from authentication.website_proof import WEBSITE_CLIENT_ID, website_customer_proof
 from authentication.crm_proof import CRM_CLIENT_ID, crm_dashboard_proof
+from authentication.smart_home_proof import SMART_HOME_CLIENT_ID, smart_home_proof
 from authentication.redirect_policy import is_http_loopback_redirect
 
 PKCE_ALLOWED_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
@@ -67,7 +68,7 @@ def _is_redirect_allowed(client_id, redirect_uri):
         return is_http_loopback_redirect(redirect_uri) and SSOAllowedRedirectURI.objects.filter(
             client_id=client_id, redirect_uri=redirect_uri, is_active=True,
         ).exists()
-    if client_id == CRM_CLIENT_ID:
+    if client_id in {CRM_CLIENT_ID, SMART_HOME_CLIENT_ID}:
         parsed = urlsplit(redirect_uri)
         local = settings.DEBUG and parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}
         return SSOAllowedRedirectURI.objects.filter(client_id=client_id, redirect_uri=redirect_uri, is_active=True).exists() or (
@@ -262,8 +263,8 @@ def _issue_authorization_code(user, data, browser_session_key=""):
     redirect_uri = data["redirect_uri"]
     if is_http_loopback_redirect(redirect_uri) and data["code_challenge_method"] != "S256":
         return Response({"error": "HTTP loopback callbacks require S256 PKCE"}, status=400)
-    if data["client_id"] == CRM_CLIENT_ID and data["code_challenge_method"] != "S256":
-        return Response({"error": "CRM requires S256 PKCE"}, status=400)
+    if data["client_id"] in {CRM_CLIENT_ID, SMART_HOME_CLIENT_ID} and data["code_challenge_method"] != "S256":
+        return Response({"error": "This application requires S256 PKCE"}, status=400)
     if data["client_id"] == WEBSITE_CLIENT_ID:
         if data["code_challenge_method"] != "S256":
             return Response({"error": "Website verification requires S256 PKCE"}, status=400)
@@ -384,6 +385,17 @@ The code is single-use; an invalid verifier, reused code, or changed redirect UR
             except ValueError:
                 return Response({"error": "Verified phone identity is required"}, status=403)
             # Consume the website code once even if two exchanges race.
+            consumed = SSOAuthorizationCode.objects.filter(
+                pk=auth_code.pk, used_at__isnull=True, expires_at__gt=timezone.now()
+            ).update(used_at=timezone.now())
+            if not consumed:
+                return Response({"error": "Invalid or expired authorization code"}, status=400)
+            return Response(proof, status=status.HTTP_200_OK)
+
+        if data["client_id"] == SMART_HOME_CLIENT_ID:
+            if auth_code.code_challenge_method != "S256":
+                return Response({"error": "Smart Home requires S256 PKCE"}, status=400)
+            proof = smart_home_proof(user)
             consumed = SSOAuthorizationCode.objects.filter(
                 pk=auth_code.pk, used_at__isnull=True, expires_at__gt=timezone.now()
             ).update(used_at=timezone.now())
