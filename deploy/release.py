@@ -26,6 +26,10 @@ REGISTRY_CONFIG = Path('/root/.docker/config.json')
 HUB_AUTH_KEYS = {'https://index.docker.io/v1/', 'docker.io', 'registry-1.docker.io', 'index.docker.io'}
 CLOUD_ENDPOINT = 'arnatechid/default'
 CLOUD_BUILDER = 'arna-sso-cloud'
+TEST_POSTGRES = 'postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7'
+MIGRATION_PROBE = 'scripts/measure_migration.py'
+MIGRATION_MAX_MIB = 384
+MIGRATION_HOST_RESERVE_MIB = 128
 BUILDX_VERSION = '0.39.1'
 BUILDX_SHA256 = '903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4'
 BUILDX_URL = f'https://github.com/docker/buildx/releases/download/v{BUILDX_VERSION}/buildx-v{BUILDX_VERSION}.linux-amd64'
@@ -95,7 +99,7 @@ def wait_task(service, seconds=180):
     raise RuntimeError('One-off gate timed out; no rollout performed')
 
 
-def test_image(image, pg_image=None):
+def test_image(image, pg_image=None, *, measure_migration=False):
     suffix = os.urandom(6).hex()
     net = 'sso-gift-ci-' + suffix
     db = net + '-pg'
@@ -107,19 +111,59 @@ def test_image(image, pg_image=None):
         run(['docker', 'run', '-d', '--name', db, '--network', net,
              '-e', 'POSTGRES_PASSWORD=' + password, '-e', 'POSTGRES_DB=ols_gift_isolated', pg_image])
         for _ in range(30):
-            if subprocess.run(['docker', 'exec', db, 'pg_isready', '-U', 'postgres'], capture_output=True).returncode == 0:
+            if subprocess.run(['docker', 'exec', db, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres',
+                               '-d', 'ols_gift_isolated'], capture_output=True).returncode == 0:
                 break
             time.sleep(1)
         else:
             raise RuntimeError('Isolated test database unavailable')
-        run(['docker', 'run', '--rm', '--network', net,
-             '-e', 'GIFT_TEST_POSTGRES_HOST=' + db, '-e', 'GIFT_TEST_POSTGRES_PASSWORD=' + password,
-             '--entrypoint', 'python', image, 'scripts/test_gift_registration.py'], timeout=600, visible=True)
+        test_container = ['docker', 'run', '--rm', '--network', net,
+                          '-e', 'GIFT_TEST_POSTGRES_HOST=' + db, '-e', 'GIFT_TEST_POSTGRES_PASSWORD=' + password,
+                          '--entrypoint', 'python', image]
+        metrics = None
+        if measure_migration:
+            metrics = json.loads(run([*test_container, MIGRATION_PROBE], timeout=180))
+            if (not isinstance(metrics, dict) or set(metrics) != {'peak_rss_kib'}
+                    or type(metrics['peak_rss_kib']) is not int or metrics['peak_rss_kib'] <= 0):
+                raise RuntimeError('Invalid isolated migration RSS measurement')
+        run([*test_container, 'scripts/test_gift_registration.py'], timeout=600, visible=True)
         run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python', image,
              '-m', 'unittest', 'discover', '-s', 'deploy/tests', '-v'], visible=True)
+        return metrics
     finally:
         subprocess.run(['docker', 'rm', '-f', db], capture_output=True)
         subprocess.run(['docker', 'network', 'rm', net], capture_output=True)
+
+
+def measured_migration_limit(record):
+    peak_kib = record.get('migration_peak_rss_kib')
+    if (type(peak_kib) is not int or peak_kib <= 0 or record.get('migration_probe') != MIGRATION_PROBE
+            or record.get('test_location') != 'Jenkins agent' or record.get('test_postgres') != TEST_POSTGRES
+            or record.get('builder') != CLOUD_ENDPOINT or record.get('platform') != 'linux/amd64'
+            or record.get('test_runner') != 'scripts/test_gift_registration.py' or record.get('tests') != 'passed'
+            or not re.fullmatch(r'sha256:[a-f0-9]{64}', record.get('tested_image_id', ''))):
+        raise RuntimeError('Missing trusted Jenkins migration measurement')
+    # Round 125% of measured RSS plus 32 MiB up to the next 16 MiB boundary.
+    padded_mib = (peak_kib * 5 + 4095) // 4096 + 32
+    limit = max(128, ((padded_mib + 15) // 16) * 16)
+    if limit > MIGRATION_MAX_MIB:
+        raise RuntimeError('Measured migration exceeds the reviewed 384 MiB limit')
+    return limit
+
+
+def wait_for_migration_headroom(limit, timeout=120):
+    threshold_mib = limit + MIGRATION_HOST_RESERVE_MIB
+    deadline = time.monotonic() + timeout
+    consecutive = 0
+    while time.monotonic() < deadline:
+        memory = re.search(r'^MemAvailable:\s+(\d+)\s+kB$', Path('/proc/meminfo').read_text(), re.MULTILINE)
+        if memory is None:
+            raise RuntimeError('Manager memory headroom is unavailable')
+        consecutive = consecutive + 1 if int(memory[1]) >= threshold_mib * 1024 else 0
+        if consecutive == 3:
+            return
+        time.sleep(min(3, max(0, deadline - time.monotonic())))
+    raise RuntimeError(f'SSO migration deferred: require {threshold_mib} MiB available for three consecutive samples')
 
 
 def install_buildx(config):
@@ -237,10 +281,13 @@ def build(commit, folder):
     print(json.dumps(record), flush=True)
 
 
-def roll(commit, folder):
+def roll(commit, folder, *, migration_limit_mib=None):
     record = json.loads((folder / 'release.json').read_text())
     if record['commit'] != commit or record['tests'] != 'passed':
         raise RuntimeError('Untested or wrong artifact')
+    if migration_limit_mib is not None and (type(migration_limit_mib) is not int
+                                           or migration_limit_mib != measured_migration_limit(record)):
+        raise RuntimeError('One-off cap differs from the trusted migration measurement')
     old = inspect_service()
     if old['Spec']['TaskTemplate']['ContainerSpec']['Image'] == record['digest'] and record.get('status') == 'verified':
         verify(commit, folder)
@@ -291,6 +338,15 @@ def roll(commit, folder):
             path = '/usr/src/app/' + path
         keys[kind] = run(['docker', 'exec', names[0], 'python', '-c', 'from pathlib import Path;import sys;sys.stdout.write(Path(sys.argv[1]).read_text())', path])
     fingerprint = hashlib.sha256(keys['PUBLIC'].encode()).hexdigest()
+    placement = []
+    if migration_limit_mib is not None:
+        swarm = run(['docker', '--host', 'unix:///var/run/docker.sock', 'info', '--format',
+                     '{{.Swarm.NodeID}}|{{.Swarm.ControlAvailable}}']).strip()
+        node = re.fullmatch(r'([a-z0-9]{25})\|true', swarm)
+        if node is None:
+            raise RuntimeError('Measured SSO migration requires the local Swarm manager node ID')
+        placement = ['--constraint', 'node.id==' + node[1]]
+        wait_for_migration_headroom(migration_limit_mib)
     secret_names = {kind: 'sso-ols-gift-' + kind.lower() + '-' + commit[:12] + '-' + attempt for kind in ('runtime', 'private', 'public')}
     environment['JWT_PRIVATE_KEY_PATH'] = '/run/secrets/sso_jwt_private'
     environment['JWT_PUBLIC_KEY_PATH'] = '/run/secrets/sso_jwt_public'
@@ -304,12 +360,14 @@ def roll(commit, folder):
     for item in extra_secrets:
         options += ['--secret', 'source=' + item['SecretName'] + ',target=' + item['File']['Name'] + ',mode=0400']
     migrate = 'sso-gift-migrate-' + commit[:12]
+    limit = migration_limit_mib or MIGRATION_MAX_MIB
     try:
         run(['docker', 'service', 'create', '--detach=true', '--with-registry-auth', '--name', migrate, '--restart-condition', 'none',
-             '--limit-memory', '384M', '--entrypoint', 'python', *options, record['digest'], 'manage.py', 'migrate', '--noinput'])
+             '--limit-memory', f'{limit}M', *placement, '--entrypoint', 'python', *options, record['digest'], 'manage.py', 'migrate', '--noinput'])
         task = wait_task(migrate)
         record['migration_task'] = task
         record['migration'] = 'complete_exit_0'
+        record['migration_limit_mib'] = limit
         write_private(folder / 'release.json', record)
     finally:
         subprocess.run(['docker', 'service', 'rm', migrate], capture_output=True)

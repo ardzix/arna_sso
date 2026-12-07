@@ -7,9 +7,8 @@ import subprocess
 import tarfile
 import tempfile
 
-from release import REPOSITORY, build_command, inspect_artifact, run, test_image, write_private
-
-POSTGRES = 'postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7'
+from release import (CLOUD_ENDPOINT, MIGRATION_PROBE, REPOSITORY, TEST_POSTGRES, build_command, inspect_artifact,
+                     measured_migration_limit, run, test_image, write_private)
 
 
 def main():
@@ -43,8 +42,12 @@ def main():
              'assert not os.environ.get("SECRET_KEY");assert not os.environ.get("DB_PASSWORD");'
              'print("Clean image verified")')
     run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python', tested, '-c', clean], visible=True)
-    run(['docker', 'pull', POSTGRES], timeout=180)
-    test_image(tested, pg_image=POSTGRES)
+    run(['docker', 'pull', TEST_POSTGRES], timeout=180)
+    metrics = test_image(tested, pg_image=TEST_POSTGRES, measure_migration=True)
+    record = {'commit': commit, 'tag': tag, 'platform': 'linux/amd64', 'tested_image_id': tested, 'tests': 'passed',
+              'test_runner': 'scripts/test_gift_registration.py', 'builder': CLOUD_ENDPOINT, 'test_location': 'Jenkins agent',
+              'test_postgres': TEST_POSTGRES, 'migration_probe': MIGRATION_PROBE, 'migration_peak_rss_kib': metrics['peak_rss_kib']}
+    measured_migration_limit(record)
     if inspect_artifact(tag, commit)['Id'] != tested:
         raise RuntimeError('Publication tag differs from the tested image')
     run(['docker', 'push', tag], timeout=300, visible=True, env=env)
@@ -55,10 +58,7 @@ def main():
         raise RuntimeError('Published artifact differs from the tested image')
     output = Path('output')
     output.mkdir(exist_ok=True)
-    record = {'commit': commit, 'tag': tag, 'digest': digests[0], 'platform': 'linux/amd64',
-              'tested_image_id': tested, 'tests': 'passed', 'test_runner': 'scripts/test_gift_registration.py',
-              'status': 'published', 'builder': 'arnatechid/default', 'test_location': 'Jenkins agent',
-              'test_postgres': POSTGRES}
+    record.update(digest=digests[0], status='published')
     write_private(output / 'sso-release.json', record)
     print(json.dumps(record), flush=True)
 

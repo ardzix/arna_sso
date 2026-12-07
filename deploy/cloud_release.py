@@ -48,6 +48,8 @@ with (base / 'sso-release.lock').open('a') as lock:
         descriptor = os.open(runner, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(descriptor, 'wb') as output:
             output.write(body)
+    release = runpy.run_path(str(runner))
+    migration_limit = release['measured_migration_limit'](record)
     run(['docker', 'pull', digest], timeout=240)
     image = json.loads(run(['docker', 'image', 'inspect', digest]))[0]
     if (image.get('Architecture') != 'amd64' or image.get('Id') != record['tested_image_id']
@@ -58,7 +60,9 @@ with (base / 'sso-release.lock').open('a') as lock:
     path = folder / 'release.json'
     if path.exists():
         previous = json.loads(path.read_text())
-        if any(previous.get(key) != record.get(key) for key in ('commit', 'digest', 'tests', 'tested_image_id')):
+        immutable = ('commit', 'digest', 'tests', 'tested_image_id', 'platform', 'test_runner', 'builder', 'test_location',
+                     'test_postgres', 'migration_probe', 'migration_peak_rss_kib')
+        if any(previous.get(key) != record.get(key) for key in immutable):
             raise RuntimeError('Existing SSO release evidence differs')
     else:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -66,7 +70,7 @@ with (base / 'sso-release.lock').open('a') as lock:
             json.dump(record, output, indent=2)
     # Keep the same release lock from source/artifact acceptance through rollout.
     # run_path skips release.py's CLI lock; roll is already protected here.
-    runpy.run_path(str(runner))['roll'](commit, folder)
+    release['roll'](commit, folder, migration_limit_mib=migration_limit)
 '''
 
 

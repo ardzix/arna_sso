@@ -65,12 +65,103 @@ class ReleaseTests(unittest.TestCase):
     def test_roll_replaces_secret_mounts_without_duplicate_targets(self):
         baseline = self.baseline()
         with patch.object(release, 'inspect_service', return_value=baseline), \
-             patch.object(release, 'run', side_effect=self.simulate_roll(baseline, set())), \
+             patch.object(release, 'run', side_effect=self.simulate_roll(baseline, set())) as run, \
              patch.object(release, 'wait_task', return_value='synthetic-migration'), \
              patch.object(release, 'verify') as verify, patch.object(release.subprocess, 'run'):
             release.roll(self.commit, self.folder)
         verify.assert_called_once()
-        self.assertEqual(json.loads((self.folder / 'release.json').read_text())['migration'], 'complete_exit_0')
+        record = json.loads((self.folder / 'release.json').read_text())
+        self.assertEqual(record['migration'], 'complete_exit_0')
+        self.assertEqual(record['migration_limit_mib'], 384)
+        migrate = next(call.args[0] for call in run.call_args_list if call.args[0][:3] == ['docker', 'service', 'create'])
+        self.assertNotIn('--constraint', migrate)
+
+    def jenkins_measurement(self, peak=100 * 1024):
+        return {**self.record, 'platform': 'linux/amd64', 'builder': release.CLOUD_ENDPOINT,
+                'tested_image_id': 'sha256:' + 'b' * 64, 'test_runner': 'scripts/test_gift_registration.py',
+                'test_location': 'Jenkins agent', 'test_postgres': release.TEST_POSTGRES,
+                'migration_probe': release.MIGRATION_PROBE, 'migration_peak_rss_kib': peak}
+
+    def test_migration_limit_pads_rounds_and_only_trusts_isolated_jenkins_measurement(self):
+        self.assertEqual(release.measured_migration_limit(self.jenkins_measurement(64 * 1024)), 128)
+        self.assertEqual(release.measured_migration_limit(self.jenkins_measurement()), 160)
+        self.assertEqual(release.measured_migration_limit(self.jenkins_measurement(280 * 1024)), 384)
+        with self.assertRaisesRegex(RuntimeError, 'exceeds the reviewed 384 MiB limit'):
+            release.measured_migration_limit(self.jenkins_measurement(300 * 1024))
+        for record in (self.record, self.jenkins_measurement(True),
+                       {**self.jenkins_measurement(), 'test_location': 'manager'},
+                       {**self.jenkins_measurement(), 'test_postgres': 'postgres:latest'}):
+            with self.subTest(record=record), self.assertRaisesRegex(RuntimeError, 'Missing trusted Jenkins'):
+                release.measured_migration_limit(record)
+
+    def test_memory_guard_requires_three_consecutive_samples_at_limit_plus_reserve(self):
+        samples = [288, 287, 288, 300, 289]
+        with patch.object(release.Path, 'read_text', side_effect=[f'MemAvailable: {n * 1024} kB\n' for n in samples]) as read, \
+             patch.object(release.time, 'sleep') as wait:
+            release.wait_for_migration_headroom(160)
+        self.assertEqual(read.call_count, 5)
+        self.assertEqual(wait.call_count, 4)
+
+    def test_memory_guard_refuses_migration_when_the_wait_expires(self):
+        with patch.object(release.Path, 'read_text', return_value='MemAvailable: 290000 kB\n'), \
+             patch.object(release.time, 'monotonic', side_effect=[0, 1, 1, 121]), \
+             patch.object(release.time, 'sleep'), self.assertRaisesRegex(RuntimeError, 'require 288 MiB'):
+            release.wait_for_migration_headroom(160)
+
+    def test_roll_refuses_cap_override_without_matching_jenkins_record(self):
+        with patch.object(release, 'inspect_service') as inspect, self.assertRaisesRegex(RuntimeError, 'Missing trusted Jenkins'):
+            release.roll(self.commit, self.folder, migration_limit_mib=160)
+        inspect.assert_not_called()
+
+    def test_measured_guard_precedes_mutation_and_sets_only_one_off_cap(self):
+        release.write_private(self.folder / 'release.json', self.jenkins_measurement())
+        baseline = self.baseline()
+        created = set()
+        docker = self.simulate_roll(baseline, created)
+        node = 'a5' * 12 + 'z'
+        swarm = node + '|false'
+
+        def manager(args, **kwargs):
+            if args[:4] == ['docker', '--host', 'unix:///var/run/docker.sock', 'info']:
+                self.assertEqual(args[4:], ['--format', '{{.Swarm.NodeID}}|{{.Swarm.ControlAvailable}}'])
+                return swarm + '\n'
+            return docker(args, **kwargs)
+
+        def guard(limit):
+            self.assertEqual(limit, 160)
+            self.assertFalse(created)
+
+        with patch.object(release, 'inspect_service', return_value=baseline), \
+             patch.object(release, 'run', side_effect=manager) as run, \
+             patch.object(release, 'wait_for_migration_headroom', side_effect=guard) as capacity, \
+             patch.object(release, 'wait_task', return_value='synthetic-migration'), \
+             patch.object(release, 'verify'), patch.object(release.subprocess, 'run'):
+            for swarm in (node + '|false', 'invalid|true'):
+                with self.subTest(swarm=swarm), self.assertRaisesRegex(RuntimeError, 'local Swarm manager node ID'):
+                    release.roll(self.commit, self.folder, migration_limit_mib=160)
+            capacity.assert_not_called()
+            self.assertFalse(created)
+            swarm = node + '|true'
+            release.roll(self.commit, self.folder, migration_limit_mib=160)
+        capacity.assert_called_once_with(160)
+        migrate = next(call.args[0] for call in run.call_args_list if call.args[0][:3] == ['docker', 'service', 'create'])
+        self.assertEqual(migrate[migrate.index('--limit-memory') + 1], '160M')
+        self.assertEqual(migrate[migrate.index('--constraint') + 1], 'node.id==' + node)
+        update = next(call.args[0] for call in run.call_args_list if call.args[0][:3] == ['docker', 'service', 'update'])
+        self.assertNotIn('--limit-memory', update)
+        self.assertNotIn('--constraint', update)
+        self.assertEqual(json.loads((self.folder / 'release.json').read_text())['migration_limit_mib'], 160)
+
+    def test_measurement_precedes_broad_test_on_exact_image(self):
+        candidate = 'sha256:' + 'b' * 64
+        with patch.object(release, 'run', side_effect=['', '', '{"peak_rss_kib": 102400}', '', '']) as run, \
+             patch.object(release.subprocess, 'run', return_value=CompletedProcess([], 0)):
+            result = release.test_image(candidate, pg_image=release.TEST_POSTGRES, measure_migration=True)
+        self.assertEqual(result, {'peak_rss_kib': 102400})
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(commands[2][-2:], [candidate, release.MIGRATION_PROBE])
+        self.assertEqual(commands[3][-2:], [candidate, 'scripts/test_gift_registration.py'])
+        self.assertEqual(commands[2][4:10], commands[3][4:10])
 
     def test_roll_keeps_dedicated_smtp_and_operator_exception_secrets(self):
         baseline = self.baseline()
