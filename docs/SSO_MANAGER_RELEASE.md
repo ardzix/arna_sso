@@ -56,6 +56,15 @@ resulting runtime returned HTTP 500. The October 14 recovery was executed throug
 the authorized manager connection, not through a new Jenkins build. Source
 configuration verification does not claim a successful run of the new pipeline.
 
+`USE_DOCKER_CLOUD` selects the existing `arnatechid/default` builder and defaults
+to enabled in Jenkins. The manager helper checks for Buildx 0.37 or newer and can
+install the checksum-pinned Linux amd64 plugin into a temporary Docker config.
+That config carries only the manager's existing Docker Hub auth entries. The
+Cloud build loads its linux/amd64 image into the manager, where the isolated
+PostgreSQL tests run against the loaded image ID before the helper pushes the
+same artifact to the existing `ardzix/arna_sso` repository. A Cloud failure stops
+publication. A deliberate manager-only build can select `USE_DOCKER_CLOUD=false`.
+
 ### Manager SSH trust on Jenkins agents
 
 All release SSH/SCP commands use the versioned public host keys in
