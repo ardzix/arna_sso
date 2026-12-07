@@ -9,18 +9,26 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from urllib.request import urlopen
 
 SERVICE = "sso_service"
 REPOSITORY = "ardzix/arna_sso"
 SOURCE = Path('/root/Project/arna_sso')
 BASE = Path('/root/arnatech-releases')
+REGISTRY_CONFIG = Path('/root/.docker/config.json')
+HUB_AUTH_KEYS = {'https://index.docker.io/v1/', 'docker.io', 'registry-1.docker.io', 'index.docker.io'}
+CLOUD_ENDPOINT = 'arnatechid/default'
+CLOUD_BUILDER = 'arna-sso-cloud'
+BUILDX_VERSION = '0.39.1'
+BUILDX_SHA256 = '903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4'
+BUILDX_URL = f'https://github.com/docker/buildx/releases/download/v{BUILDX_VERSION}/buildx-v{BUILDX_VERSION}.linux-amd64'
 DEVICE_EXEMPTION_CONFIG = 'sso-device-authorize-exemption-v1'
 DEVICE_EXEMPTION_TARGET = '/run/sso-device-authorize-exemption.json'
 PROCESS_ROLE_PROBE = '''from pathlib import Path
@@ -114,11 +122,67 @@ def test_image(image):
         subprocess.run(['docker', 'network', 'rm', net], capture_output=True)
 
 
+def install_buildx(config):
+    if platform.system() != 'Linux' or platform.machine() not in {'x86_64', 'amd64'}:
+        raise RuntimeError('Pinned Buildx bootstrap requires Linux amd64')
+    directory = config / 'cli-plugins'
+    directory.mkdir(mode=0o700)
+    target = directory / 'docker-buildx'
+    checksum = hashlib.sha256()
+    length = 0
+    with target.open('xb') as output, urlopen(BUILDX_URL, timeout=60) as response:
+        while chunk := response.read(1024 * 1024):
+            length += len(chunk)
+            if length > 150 * 1024 * 1024:
+                raise RuntimeError('Buildx asset exceeded the reviewed size limit')
+            output.write(chunk)
+            checksum.update(chunk)
+    if checksum.hexdigest() != BUILDX_SHA256:
+        raise RuntimeError('Official Buildx asset checksum mismatch')
+    target.chmod(0o700)
+
+
+def build_command(config, env, *, cloud):
+    if not cloud:
+        return ['docker', 'build']
+    try:
+        version_text = run(['docker', 'buildx', 'version'], env=env)
+    except RuntimeError:
+        version_text = ''
+    version = re.search(r'\bv(\d+)\.(\d+)\.(\d+)\b', version_text)
+    if not version or tuple(map(int, version.groups())) < (0, 37, 0):
+        install_buildx(config)
+    run(['docker', 'buildx', 'create', '--name', CLOUD_BUILDER, '--driver', 'cloud', CLOUD_ENDPOINT], env=env)
+    run(['docker', 'buildx', 'inspect', CLOUD_BUILDER, '--bootstrap'], env=env)
+    return ['docker', 'buildx', 'build', '--builder', CLOUD_BUILDER, '--platform', 'linux/amd64', '--load']
+
+
+def inspect_artifact(image, commit):
+    image_info = json.loads(run(['docker', 'image', 'inspect', image]))[0]
+    if (image_info.get('Architecture') != 'amd64'
+            or image_info.get('Config', {}).get('Labels', {}).get('org.opencontainers.image.revision') != commit):
+        raise RuntimeError('Image platform or revision differs from the selected source')
+    return image_info
+
+
+def manager_registry_auth():
+    config = json.loads(REGISTRY_CONFIG.read_text(encoding='utf-8'))
+    auths = config.get('auths')
+    hub_auths = {key: value for key, value in auths.items() if key in HUB_AUTH_KEYS} if isinstance(auths, dict) else {}
+    if not hub_auths:
+        raise RuntimeError('Manager requires existing Docker Hub credentials in auths')
+    return hub_auths
+
+
 def build(commit, folder):
     run(['git', '-C', str(SOURCE), 'fetch', 'origin', 'main'])
     current = run(['git', '-C', str(SOURCE), 'rev-parse', 'origin/main']).strip()
     if current != commit:
         raise RuntimeError('Selected commit must be the current remote main')
+    cloud_flag = os.environ.get('SSO_USE_DOCKER_CLOUD', '0')
+    if cloud_flag not in {'0', '1'}:
+        raise ValueError('SSO_USE_DOCKER_CLOUD must be 0 or 1')
+    cloud = cloud_flag == '1'
     record_path = folder / 'release.json'
     if record_path.exists():
         record = json.loads(record_path.read_text())
@@ -133,37 +197,42 @@ def build(commit, folder):
             raise RuntimeError('Published artifact does not match its tested release record')
         print(json.dumps({**record, 'artifact_reused': True}), flush=True)
         return
-    source = folder / 'source'
-    if source.exists():
-        raise RuntimeError('Release source already exists; use recorded artifact, never overwrite')
-    source.mkdir(mode=0o700)
-    archive = folder / 'source.tar'
-    run(['git', '-C', str(SOURCE), 'archive', '--format=tar', '-o', str(archive), commit])
-    with tarfile.open(archive) as tar:
-        for member in tar.getmembers():
-            if member.issym() or member.islnk() or not (source / member.name).resolve().is_relative_to(source):
-                raise ValueError('Unsafe source member')
-        tar.extractall(source)
-    archive.unlink()
-    if list(source.glob('*.pem')) or (source / '.env').exists():
-        raise RuntimeError('Source archive contains runtime credentials')
     tag = REPOSITORY + ':ols-gift-' + commit[:12]
-    run(['docker', 'build', '--label', 'org.opencontainers.image.revision=' + commit, '-t', tag, str(source)], timeout=1800, visible=True)
-    # Reject any secret-bearing files or legacy build-time injected variables.
-    probe = 'from pathlib import Path;import os;p=Path("/usr/src/app");assert not (p/".env").exists();assert not list(p.rglob("*.pem"));assert not os.environ.get("SECRET_KEY");assert not os.environ.get("DB_PASSWORD");print("Clean image verified")'
-    run(['docker', 'run', '--rm', '--entrypoint', 'python', tag, '-c', probe], visible=True)
-    test_image(tag)
     with tempfile.TemporaryDirectory(prefix='sso-registry-', dir=folder) as config:
-        shutil.copyfile('/root/.docker/config.json', Path(config) / 'config.json')
-        os.chmod(Path(config) / 'config.json', 0o600)
-        env = dict(os.environ, DOCKER_CONFIG=config)
+        write_private(Path(config) / 'config.json', {'auths': manager_registry_auth()})
+        env = dict(os.environ, DOCKER_CONFIG=config, BUILDX_CONFIG=str(Path(config) / 'buildx'))
+        command = build_command(Path(config), env, cloud=cloud)
+        source = folder / 'source'
+        if source.exists():
+            raise RuntimeError('Release source already exists; use recorded artifact, never overwrite')
+        source.mkdir(mode=0o700)
+        archive = folder / 'source.tar'
+        run(['git', '-C', str(SOURCE), 'archive', '--format=tar', '-o', str(archive), commit])
+        with tarfile.open(archive) as tar:
+            for member in tar.getmembers():
+                if member.issym() or member.islnk() or not (source / member.name).resolve().is_relative_to(source):
+                    raise ValueError('Unsafe source member')
+            tar.extractall(source)
+        archive.unlink()
+        if list(source.rglob('*.pem')) or (source / '.env').exists():
+            raise RuntimeError('Source archive contains runtime credentials')
+        run([*command, '--label', 'org.opencontainers.image.revision=' + commit, '-t', tag, str(source)],
+            timeout=1800, visible=True, env=env)
+        tested_id = inspect_artifact(tag, commit)['Id']
+        # Verify and test the locally loaded artifact before publishing its tag.
+        probe = 'from pathlib import Path;import os;p=Path("/usr/src/app");assert not (p/".env").exists();assert not list(p.rglob("*.pem"));assert not os.environ.get("SECRET_KEY");assert not os.environ.get("DB_PASSWORD");print("Clean image verified")'
+        run(['docker', 'run', '--rm', '--entrypoint', 'python', tested_id, '-c', probe], visible=True)
+        test_image(tested_id)
+        if inspect_artifact(tag, commit)['Id'] != tested_id:
+            raise RuntimeError('Publication tag changed after isolated tests')
         run(['docker', 'push', tag], timeout=300, visible=True, env=env)
         run(['docker', 'pull', tag], timeout=180, env=env)
-    info = json.loads(run(['docker', 'image', 'inspect', tag]))[0]
+    info = inspect_artifact(tag, commit)
     digests = [value for value in info['RepoDigests'] if value.startswith(REPOSITORY + '@sha256:')]
-    if len(digests) != 1 or info['Architecture'] != 'amd64':
-        raise RuntimeError('Published artifact digest/platform unresolved')
-    record = {'commit': commit, 'tag': tag, 'digest': digests[0], 'platform': 'linux/amd64', 'tests': 'passed', 'status': 'published'}
+    if len(digests) != 1 or info['Id'] != tested_id:
+        raise RuntimeError('Published digest does not identify the tested artifact')
+    record = {'commit': commit, 'tag': tag, 'digest': digests[0], 'platform': 'linux/amd64', 'tests': 'passed',
+              'status': 'published', 'builder': CLOUD_ENDPOINT if cloud else 'manager'}
     write_private(folder / 'release.json', record)
     print(json.dumps(record), flush=True)
 

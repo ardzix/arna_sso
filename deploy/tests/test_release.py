@@ -3,8 +3,10 @@ import importlib.util
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 from subprocess import CompletedProcess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -162,6 +164,67 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(release, 'run', side_effect=self.build_reply(self.commit)):
             with self.assertRaisesRegex(RuntimeError, 'tested artifact'):
                 release.build(self.commit, self.folder)
+
+    def test_cloud_build_uses_the_approved_endpoint_and_local_load(self):
+        stages = ['github.com/docker/buildx v0.39.1 synthetic', '', '']
+        env = {'DOCKER_CONFIG': str(self.folder)}
+        with patch.object(release, 'run', side_effect=stages) as run, patch.object(release, 'install_buildx') as install:
+            command = release.build_command(self.folder, env, cloud=True)
+        install.assert_not_called()
+        self.assertEqual(run.call_args_list[1].args[0], ['docker', 'buildx', 'create', '--name', release.CLOUD_BUILDER,
+                                                         '--driver', 'cloud', 'arnatechid/default'])
+        self.assertEqual(run.call_args_list[2].kwargs['env'], env)
+        self.assertEqual(command, ['docker', 'buildx', 'build', '--builder', release.CLOUD_BUILDER,
+                                   '--platform', 'linux/amd64', '--load'])
+
+    def test_cloud_bootstrap_failure_does_not_fall_back_to_local_build(self):
+        stages = ['github.com/docker/buildx v0.15.0 synthetic', RuntimeError('cloud unavailable')]
+        with patch.object(release, 'run', side_effect=stages) as run, patch.object(release, 'install_buildx') as install:
+            with self.assertRaisesRegex(RuntimeError, 'cloud unavailable'):
+                release.build_command(self.folder, {}, cloud=True)
+        install.assert_called_once_with(self.folder)
+        self.assertFalse(any(call.args[0][:2] == ['docker', 'build'] for call in run.call_args_list))
+
+    def test_buildx_bootstrap_refuses_an_asset_with_the_wrong_digest(self):
+        with patch.object(release.platform, 'system', return_value='Linux'), \
+             patch.object(release.platform, 'machine', return_value='x86_64'), \
+             patch.object(release, 'urlopen', return_value=io.BytesIO(b'synthetic-unverified-artifact')):
+            with self.assertRaisesRegex(RuntimeError, 'checksum mismatch'):
+                release.install_buildx(self.folder)
+
+    def test_cloud_release_does_not_publish_when_the_loaded_image_fails_tests(self):
+        (self.folder / 'release.json').unlink()
+        auth = self.folder / 'manager-auth.json'
+        auths = {'https://index.docker.io/v1/': {'auth': 'synthetic-auth'}}
+        auth.write_text(json.dumps({'auths': {**auths, 'other-registry.test': {}}, 'currentContext': 'do-not-copy'}))
+        calls = []
+
+        def docker(args, **kwargs):
+            calls.append(args)
+            if 'rev-parse' in args:
+                return self.commit
+            if 'archive' in args:
+                with tarfile.open(args[args.index('-o') + 1], 'w'):
+                    pass
+            if args[:3] == ['docker', 'buildx', 'build']:
+                config = Path(kwargs['env']['DOCKER_CONFIG']) / 'config.json'
+                self.assertEqual(json.loads(config.read_text()), {'auths': auths})
+                self.assertIn('--load', args)
+                self.assertNotIn('--push', args)
+            if args[:3] == ['docker', 'image', 'inspect']:
+                return json.dumps([{'Architecture': 'amd64', 'Id': 'sha256:tested-image', 'Config': {'Labels': {
+                    'org.opencontainers.image.revision': self.commit}}}])
+            return ''
+
+        with patch.dict(os.environ, {'SSO_USE_DOCKER_CLOUD': '1'}), patch.object(release, 'REGISTRY_CONFIG', auth), \
+             patch.object(release, 'build_command', return_value=['docker', 'buildx', 'build', '--load']), \
+             patch.object(release, 'run', side_effect=docker), \
+             patch.object(release, 'test_image', side_effect=RuntimeError('synthetic test failed')) as test:
+            with self.assertRaisesRegex(RuntimeError, 'synthetic test failed'):
+                release.build(self.commit, self.folder)
+        test.assert_called_once_with('sha256:tested-image')
+        self.assertFalse(any(command[:2] == ['docker', 'push'] for command in calls))
+        self.assertFalse(list(self.folder.glob('sso-registry-*')))
 
     def test_failure_diagnostics_are_saved_without_command_or_secret_input(self):
         diagnostic = self.folder / 'rollout-error.json'
