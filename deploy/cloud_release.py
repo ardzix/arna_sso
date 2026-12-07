@@ -9,6 +9,34 @@ import sys
 REMOTE = r'''
 import fcntl, hashlib, json, os, re, runpy, subprocess, sys
 from pathlib import Path
+
+
+def verify_pulled_artifact(record, run):
+    digest = record['digest']
+    manifest = json.loads(run(['docker', 'manifest', 'inspect', digest]))
+    config_media = {
+        'application/vnd.docker.distribution.manifest.v2+json': 'application/vnd.docker.container.image.v1+json',
+        'application/vnd.oci.image.manifest.v1+json': 'application/vnd.oci.image.config.v1+json',
+    }
+    if (not isinstance(manifest, dict) or manifest.get('schemaVersion') != 2
+            or manifest.get('mediaType') not in config_media or 'manifests' in manifest):
+        raise RuntimeError('Published SSO digest is not a supported single-image manifest')
+    config = manifest.get('config')
+    if (not isinstance(config, dict) or config.get('mediaType') != config_media[manifest['mediaType']]
+            or not isinstance(config.get('digest'), str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', config['digest'])):
+        raise RuntimeError('Published SSO manifest has an invalid config descriptor')
+    # Docker image stores may identify the same pinned artifact by manifest or config digest.
+    portable_ids = {digest.split('@', 1)[1], config['digest']}
+    if record['tested_image_id'] not in portable_ids:
+        raise RuntimeError('Tested SSO image ID is not linked to the published manifest')
+    run(['docker', 'pull', digest], timeout=240)
+    image = json.loads(run(['docker', 'image', 'inspect', digest]))[0]
+    if (image.get('Architecture') != 'amd64' or image.get('Id') not in portable_ids
+            or image.get('Config', {}).get('Labels', {}).get('org.opencontainers.image.revision') != record['commit']
+            or digest not in image.get('RepoDigests', [])):
+        raise RuntimeError('Manager artifact differs from the tested image')
+
+
 payload = json.load(sys.stdin)
 record = payload['record']
 commit = record['commit']
@@ -50,12 +78,7 @@ with (base / 'sso-release.lock').open('a') as lock:
             output.write(body)
     release = runpy.run_path(str(runner))
     migration_limit = release['measured_migration_limit'](record)
-    run(['docker', 'pull', digest], timeout=240)
-    image = json.loads(run(['docker', 'image', 'inspect', digest]))[0]
-    if (image.get('Architecture') != 'amd64' or image.get('Id') != record['tested_image_id']
-        or image.get('Config', {}).get('Labels', {}).get('org.opencontainers.image.revision') != commit
-        or digest not in image.get('RepoDigests', [])):
-        raise RuntimeError('Manager artifact differs from the tested image')
+    verify_pulled_artifact(record, run)
     folder.mkdir(mode=0o700, exist_ok=True)
     path = folder / 'release.json'
     if path.exists():
