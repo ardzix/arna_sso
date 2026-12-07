@@ -331,6 +331,29 @@ class SSOAppSession(models.Model):
     revoked_at = models.DateTimeField(null=True, blank=True)
 
 
+class SmartHomeRefreshFamily(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    organization = models.ForeignKey("organization.Organization", on_delete=models.CASCADE)
+    member = models.ForeignKey("organization.OrganizationMember", on_delete=models.CASCADE)
+    tenant_id = models.UUIDField()
+    redirect_uri = models.URLField(max_length=500)
+    browser_session_key = models.CharField(max_length=40, blank=True, default="")
+    expires_at = models.DateTimeField(db_index=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+
+class SmartHomeRefreshCredential(models.Model):
+    credential_hash = models.CharField(max_length=64, primary_key=True)
+    request_id_hash = models.CharField(max_length=64)
+    family = models.ForeignKey(SmartHomeRefreshFamily, on_delete=models.CASCADE)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["family"], condition=models.Q(consumed_at__isnull=True),
+                                               name="smart_home_one_refresh_per_family")]
+
+
 class DeviceRegistration(models.Model):
     """A tenant-bound machine identity approved by an organization member."""
 

@@ -3,6 +3,7 @@ import hashlib
 import io
 import tempfile
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -11,10 +12,12 @@ from django.conf import settings
 from django.core.management import call_command
 from django.test import override_settings
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from authentication.models import SSOAllowedRedirectURI, ServiceAccount, User
+from authentication.models import SSOAllowedRedirectURI, ServiceAccount, SmartHomeRefreshCredential, SmartHomeRefreshFamily, User
 from authentication.smart_home_proof import MEMBERSHIP_AUDIENCE, MEMBERSHIP_SCOPE, SMART_HOME_CLIENT_ID
+from authentication.smart_home_refresh import RETRY_GRACE, fingerprint, session_context
 from organization.models import Organization, OrganizationMember
 
 
@@ -69,14 +72,26 @@ class SmartHomeProofTests(APITestCase):
         return self.client.post(reverse("smart_home_membership"), {"subject": str(self.user.pk),
                                 "organization_id": str(self.org.pk), "tenant_id": self.tenant, **extra}, format="json")
 
+    def refresh_home(self, credentials, **updates):
+        return self.client.post(reverse("smart_home_resource_refresh"), {
+            "client_id": SMART_HOME_CLIENT_ID, "refresh": credentials["refresh"],
+            "request_id": credentials["refresh_request_id"], **updates,
+        }, format="json")
+
     @patch("authentication.smart_home_proof.requests.get")
-    def test_pkce_issues_real_rs256_scoped_access_only_and_consumes_once(self, get):
+    def test_pkce_issues_real_rs256_scoped_access_and_opaque_refresh_and_consumes_once(self, get):
         get.return_value = Mock(status_code=200)
         get.return_value.json.return_value = self.directory()
         code = self.grant().data["code"]
         response = self.exchange(code)
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertNotIn("refresh", response.data)
+        self.assertEqual(response.data["refresh_expires_in"], 7 * 86400)
+        self.assertEqual(len(response.data["refresh"]), 43)
+        self.assertRegex(response.data["session_context"], r"^[A-Za-z0-9_-]{43}$")
+        credential = SmartHomeRefreshCredential.objects.get()
+        self.assertEqual(credential.credential_hash, fingerprint(response.data["refresh"]))
+        self.assertEqual(credential.request_id_hash, fingerprint(response.data["refresh_request_id"]))
+        self.assertNotEqual(credential.credential_hash, response.data["refresh"])
         claims = self.decode(response.data["access"])
         self.assertEqual((claims["sub"], claims["organization_id"], claims["tenant_id"]),
                          (str(self.user.pk), str(self.org.pk), self.tenant))
@@ -84,7 +99,105 @@ class SmartHomeProofTests(APITestCase):
         self.assertEqual(claims["token_type"], "access")
         self.assertNotIn("user_id", claims)
         self.assertEqual(self.exchange(code).status_code, 400)
+        self.assertEqual(SmartHomeRefreshFamily.objects.count(), 1)
         self.assertFalse(get.call_args.kwargs["allow_redirects"])
+
+    @patch("authentication.smart_home_proof.requests.get")
+    def test_refresh_rotation_idempotent_retry_and_different_request_revokes_family(self, get):
+        get.return_value = Mock(status_code=200)
+        get.return_value.json.return_value = self.directory()
+        first = self.exchange(self.grant().data["code"]).data
+        self.assertEqual(self.refresh_home(first, client_id="other-app").status_code, 401)
+        second = self.refresh_home(first)
+        self.assertEqual(second.status_code, 200)
+        self.assertIn("no-store", second["Cache-Control"])
+        self.assertNotEqual(first["refresh"], second.data["refresh"])
+        self.assertNotEqual(first["refresh_request_id"], second.data["refresh_request_id"])
+        repeated = self.refresh_home(first)
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(repeated.data["refresh"], second.data["refresh"])
+        self.assertEqual(repeated.data["refresh_request_id"], second.data["refresh_request_id"])
+        self.assertEqual(get.call_count, 3)
+        self.assertEqual(self.refresh_home(first, request_id="x" * 43).data, {"error": "invalid_refresh"})
+        self.assertIsNotNone(SmartHomeRefreshFamily.objects.get().revoked_at)
+        self.assertEqual(self.refresh_home(second.data).status_code, 401)
+
+    @patch("authentication.smart_home_proof.requests.get")
+    def test_stale_retry_does_not_revoke_and_logout_accepts_ancestor(self, get):
+        get.return_value = Mock(status_code=200)
+        get.return_value.json.return_value = self.directory()
+        first = self.exchange(self.grant().data["code"]).data
+        second = self.refresh_home(first).data
+        SmartHomeRefreshCredential.objects.filter(pk=fingerprint(first["refresh"])).update(
+            consumed_at=timezone.now() - RETRY_GRACE - timedelta(seconds=1),
+        )
+        self.assertEqual(self.refresh_home(first).status_code, 409)
+        self.assertIsNone(SmartHomeRefreshFamily.objects.get().revoked_at)
+        self.assertEqual(self.refresh_home(second).status_code, 200)
+        for refresh in (first["refresh"], first["refresh"], "y" * 43):
+            response = self.client.post(reverse("smart_home_resource_revoke"), {
+                "client_id": SMART_HOME_CLIENT_ID, "refresh": refresh,
+            }, format="json")
+            self.assertEqual((response.status_code, response.data), (200, {"revoked": True}))
+        self.assertIsNotNone(SmartHomeRefreshFamily.objects.get().revoked_at)
+        self.assertEqual(self.refresh_home(second).status_code, 401)
+
+    @patch("authentication.smart_home_proof.requests.get")
+    def test_refresh_outage_is_retryable_and_bound_selection_cannot_move(self, get):
+        get.return_value = Mock(status_code=200)
+        get.return_value.json.return_value = self.directory()
+        first = self.exchange(self.grant().data["code"]).data
+        get.return_value = Mock(status_code=503)
+        self.assertEqual(self.refresh_home(first).status_code, 503)
+        self.assertIsNone(SmartHomeRefreshCredential.objects.get().consumed_at)
+        get.return_value = Mock(status_code=200)
+        get.return_value.json.return_value = self.directory()
+        second = self.refresh_home(first).data
+        self.assertEqual(self.decode(second["access"])["tenant_id"], self.tenant)
+        different_tenant = uuid.uuid4()
+        self.member.active_tenant_id = different_tenant
+        self.member.save(update_fields=["active_tenant_id"])
+        get.return_value.json.return_value = self.directory(str(different_tenant))
+        self.assertEqual(self.refresh_home(second).status_code, 401)
+        self.assertIsNotNone(SmartHomeRefreshFamily.objects.get().revoked_at)
+
+    @patch("authentication.smart_home_proof.requests.get")
+    def test_refresh_never_extends_absolute_expiry_or_mints_central_refresh(self, get):
+        get.return_value = Mock(status_code=200)
+        get.return_value.json.return_value = self.directory()
+        first = self.exchange(self.grant().data["code"]).data
+        generic = self.client.post(reverse("token_refresh"), {"refresh": first["refresh"]}, format="json")
+        self.assertIn(generic.status_code, (400, 401))
+        family = SmartHomeRefreshFamily.objects.get()
+        cutoff = timezone.now() + timedelta(seconds=46)
+        SmartHomeRefreshFamily.objects.filter(pk=family.pk).update(expires_at=cutoff)
+        second = self.refresh_home(first)
+        self.assertEqual(second.status_code, 200)
+        self.assertLessEqual(self.decode(second.data["access"])["exp"], int(cutoff.timestamp()))
+        self.assertLessEqual(second.data["expires_in"], 46)
+        self.assertEqual(SmartHomeRefreshFamily.objects.get().expires_at, cutoff)
+        SmartHomeRefreshFamily.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(self.refresh_home(second.data).status_code, 401)
+
+    @patch("authentication.smart_home_proof.requests.get")
+    def test_session_context_is_stable_for_same_workspace_and_covers_all_scope_fields(self, get):
+        get.return_value = Mock(status_code=200)
+        get.return_value.json.return_value = self.directory()
+        first = self.exchange(self.grant().data["code"]).data
+        rotated = self.refresh_home(first).data
+        relogin = self.exchange(self.grant().data["code"]).data
+        self.assertEqual(first["session_context"], rotated["session_context"])
+        self.assertEqual(first["session_context"], relogin["session_context"])
+        family = SmartHomeRefreshFamily.objects.first()
+        for name in ("user_id", "organization_id", "tenant_id"):
+            with patch.object(family, name, uuid.uuid4()):
+                self.assertNotEqual(first["session_context"], session_context(family))
+        other_tenant = uuid.uuid4()
+        self.member.active_tenant_id = other_tenant
+        self.member.save(update_fields=["active_tenant_id"])
+        get.return_value.json.return_value = self.directory(str(other_tenant))
+        moved_login = self.exchange(self.grant().data["code"]).data
+        self.assertNotEqual(moved_login["session_context"], first["session_context"])
 
     @patch("authentication.smart_home_proof.requests.get")
     def test_resource_proof_cannot_authenticate_as_central_session(self, get):

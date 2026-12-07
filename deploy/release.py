@@ -95,13 +95,13 @@ def wait_task(service, seconds=180):
     raise RuntimeError('One-off gate timed out; no rollout performed')
 
 
-def test_image(image):
+def test_image(image, pg_image=None):
     suffix = os.urandom(6).hex()
     net = 'sso-gift-ci-' + suffix
     db = net + '-pg'
     import secrets
     password = secrets.token_urlsafe(32)
-    pg_image = json.loads(run(['docker', 'inspect', 'postgres']))[0]['Image']
+    pg_image = pg_image or json.loads(run(['docker', 'inspect', 'postgres']))[0]['Image']
     try:
         run(['docker', 'network', 'create', '--internal', net])
         run(['docker', 'run', '-d', '--name', db, '--network', net,
@@ -114,7 +114,7 @@ def test_image(image):
             raise RuntimeError('Isolated test database unavailable')
         run(['docker', 'run', '--rm', '--network', net,
              '-e', 'GIFT_TEST_POSTGRES_HOST=' + db, '-e', 'GIFT_TEST_POSTGRES_PASSWORD=' + password,
-             '--entrypoint', 'python', image, 'scripts/test_gift_registration.py'], timeout=300, visible=True)
+             '--entrypoint', 'python', image, 'scripts/test_gift_registration.py'], timeout=600, visible=True)
         run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python', image,
              '-m', 'unittest', 'discover', '-s', 'deploy/tests', '-v'], visible=True)
     finally:

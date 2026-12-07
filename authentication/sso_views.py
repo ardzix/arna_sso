@@ -26,7 +26,8 @@ from authentication.models import SSOAllowedRedirectURI, SSOAuthorizationCode, U
 from authentication.serializers import MyTokenObtainPairSerializer
 from authentication.website_proof import WEBSITE_CLIENT_ID, website_customer_proof
 from authentication.crm_proof import CRM_CLIENT_ID, crm_dashboard_proof
-from authentication.smart_home_proof import SMART_HOME_CLIENT_ID, smart_home_proof
+from authentication.smart_home_proof import SMART_HOME_CLIENT_ID
+from authentication.smart_home_refresh import exchange_smart_home
 from authentication.redirect_policy import is_http_loopback_redirect
 
 PKCE_ALLOWED_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
@@ -395,13 +396,7 @@ The code is single-use; an invalid verifier, reused code, or changed redirect UR
         if data["client_id"] == SMART_HOME_CLIENT_ID:
             if auth_code.code_challenge_method != "S256":
                 return Response({"error": "Smart Home requires S256 PKCE"}, status=400)
-            proof = smart_home_proof(user)
-            consumed = SSOAuthorizationCode.objects.filter(
-                pk=auth_code.pk, used_at__isnull=True, expires_at__gt=timezone.now()
-            ).update(used_at=timezone.now())
-            if not consumed:
-                return Response({"error": "Invalid or expired authorization code"}, status=400)
-            return Response(proof, status=status.HTTP_200_OK)
+            return exchange_smart_home(auth_code)
 
         if data["client_id"] == CRM_CLIENT_ID:
             if auth_code.code_challenge_method != "S256":

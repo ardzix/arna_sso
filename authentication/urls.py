@@ -39,6 +39,7 @@ from .passkeys_api_views import (
     PasskeyDeleteView,
 )
 from .sso_views import SSOAuthorizeCodeView, SSOTokenExchangeView
+from .smart_home_refresh import SmartHomeRefreshView, SmartHomeRevokeView
 from .crm_session import CRMTokenView
 from .app_sessions import AppSessionCreateView, AppSessionResolveView, AppSessionRevokeView
 from .device_views import DeviceAuthorizeView, DeviceVerificationView, DeviceTokenView, DeviceRefreshView, DeviceRevokeView, DeviceReviewView, DeviceInventoryView, DeviceDetailView
@@ -51,6 +52,8 @@ urlpatterns = [
     path('sso/app-session/revoke/', AppSessionRevokeView.as_view(), name='sso_app_session_revoke'),
     path('sso/authorize-code/', SSOAuthorizeCodeView.as_view(), name='sso_authorize_code'),
     path('sso/token/', SSOTokenExchangeView.as_view(throttle_classes=HOME_EXCEPTION_THROTTLES), name='sso_token_exchange'),
+    path('sso/refresh/', SmartHomeRefreshView.as_view(), name='smart_home_resource_refresh'),
+    path('sso/revoke/', SmartHomeRevokeView.as_view(), name='smart_home_resource_revoke'),
     path('service-token/', ServiceTokenView.as_view(), name='service_token'),
     path('device/authorize/', DeviceAuthorizeView.as_view(), name='device_authorize'),
     path('device/verification/', DeviceVerificationView.as_view(), name='device_verification'),
