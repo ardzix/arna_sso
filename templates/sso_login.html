@@ -201,6 +201,8 @@
         .actions a { color: var(--primary-dark); text-align: center; }
         .hint { margin: 8px 0 0; font-size: 13px; }
         .google { display: flex; justify-content: center; margin-top: 10px; min-height: 40px; }
+        /* Keep Google's iframe canvas transparent while its own theme styles the button. */
+        .google iframe { color-scheme: normal; }
         .remember-choice { margin-top: 18px; }
         .remember-choice label { display: flex; align-items: flex-start; gap: 10px; margin: 0; font-weight: 400; line-height: 1.4; cursor: pointer; }
         .remember-choice input { flex: 0 0 18px; width: 18px; height: 18px; margin: 1px 0 0; padding: 0; accent-color: var(--primary); }

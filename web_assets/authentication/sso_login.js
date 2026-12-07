@@ -187,10 +187,31 @@
                         await finish(await request("/api/auth/google-login/", {token: credential}));
                     }),
                 });
-                window.google.accounts.id.renderButton(google, {
-                    type: "standard", theme: "outline", size: "large", text: "signin_with", locale: "id",
-                    width: Math.min(google.clientWidth || 300, 400),
-                });
+                const systemTheme = window.matchMedia?.("(prefers-color-scheme: dark)");
+                let renderedTheme;
+                const renderGoogleButton = () => {
+                    const preference = document.documentElement?.dataset.theme;
+                    const dark = preference === "dark" || (preference !== "light" && systemTheme?.matches);
+                    const theme = dark ? "outline_dark" : "outline";
+                    if (theme === renderedTheme) return;
+                    try {
+                        google.textContent = "";
+                        window.google.accounts.id.renderButton(google, {
+                            type: "standard", theme, size: "large", text: "signin_with", locale: "id",
+                            width: Math.min(google.clientWidth || 300, 400),
+                        });
+                        renderedTheme = theme;
+                    } catch (_) {
+                        google.textContent = "Google belum tersedia. Pilih metode lain.";
+                    }
+                };
+                renderGoogleButton();
+                if (typeof MutationObserver !== "undefined" && document.documentElement) {
+                    new MutationObserver(renderGoogleButton).observe(document.documentElement, {
+                        attributes: true, attributeFilter: ["data-theme"],
+                    });
+                }
+                systemTheme?.addEventListener("change", renderGoogleButton);
             } catch (_) {
                 google.textContent = "Google belum tersedia. Pilih metode lain.";
             }
