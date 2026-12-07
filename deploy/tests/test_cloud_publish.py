@@ -38,7 +38,7 @@ class CloudPublishTests(unittest.TestCase):
         self.inspect = self.use_patch(patch.object(cloud_publish, "inspect_artifact", return_value={
             "Id": self.image_id, "RepoDigests": [self.digest],
         }))
-        self.tests = self.use_patch(patch.object(cloud_publish, "test_image"))
+        self.tests = self.use_patch(patch.object(cloud_publish, "test_image", return_value={"peak_rss_kib": 102400}))
 
     def use_patch(self, mock):
         self.addCleanup(mock.stop)
@@ -60,7 +60,7 @@ class CloudPublishTests(unittest.TestCase):
         self.tests.side_effect = RuntimeError("failed test profile")
         with self.assertRaisesRegex(RuntimeError, "failed test profile"):
             cloud_publish.main()
-        self.tests.assert_called_once_with(self.image_id, pg_image=cloud_publish.POSTGRES)
+        self.tests.assert_called_once_with(self.image_id, pg_image=cloud_publish.TEST_POSTGRES, measure_migration=True)
         self.assertFalse(any(command[:2] == ["docker", "push"] for command in self.commands))
         self.assertFalse(Path("output/sso-release.json").exists())
 
@@ -77,6 +77,15 @@ class CloudPublishTests(unittest.TestCase):
         record = json.loads(Path("output/sso-release.json").read_text())
         self.assertEqual((record["commit"], record["digest"], record["tested_image_id"]),
                          (self.commit, self.digest, self.image_id))
-        self.assertEqual(record["test_postgres"], cloud_publish.POSTGRES)
+        self.assertEqual(record["test_postgres"], cloud_publish.TEST_POSTGRES)
         self.assertEqual(record["test_location"], "Jenkins agent")
-        self.tests.assert_called_once_with(self.image_id, pg_image=cloud_publish.POSTGRES)
+        self.assertEqual(record["migration_probe"], cloud_publish.MIGRATION_PROBE)
+        self.assertEqual(record["migration_peak_rss_kib"], 102400)
+        self.tests.assert_called_once_with(self.image_id, pg_image=cloud_publish.TEST_POSTGRES, measure_migration=True)
+
+    def test_candidate_with_oversized_migration_cannot_publish(self):
+        self.tests.return_value = {"peak_rss_kib": 320 * 1024}
+        with self.assertRaisesRegex(RuntimeError, "exceeds the reviewed 384 MiB limit"):
+            cloud_publish.main()
+        self.assertFalse(any(command[:2] == ["docker", "push"] for command in self.commands))
+        self.assertFalse(Path("output/sso-release.json").exists())
