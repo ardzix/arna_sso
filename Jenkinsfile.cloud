@@ -1,0 +1,44 @@
+pipeline {
+  agent { label 'server-laptop-kantor' }
+  options { skipDefaultCheckout(true); timestamps(); disableConcurrentBuilds(); timeout(time: 60, unit: 'MINUTES'); buildDiscarder(logRotator(numToKeepStr: '20')) }
+  parameters {
+    booleanParam(name: 'DEPLOY', defaultValue: false, description: 'Deploy only after Docker Cloud build and agent-side isolated regression tests pass')
+  }
+  stages {
+    stage('Checkout exact SSO source') {
+      steps {
+        deleteDir()
+        checkout scm
+        sh 'test -z "$(git status --porcelain)"; test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"; docker version; python3 --version'
+      }
+    }
+    stage('Build Cloud, isolated agent tests, publish') {
+      steps {
+        withCredentials([usernamePassword(credentialsId: 'ard-dockerhub', usernameVariable: 'DOCKERHUB_USER', passwordVariable: 'DOCKERHUB_TOKEN')]) {
+          sh '''
+            set -eu
+            set +x
+            export DOCKER_CONFIG=$(mktemp -d)
+            chmod 700 "$DOCKER_CONFIG"
+            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USER" --password-stdin
+            python3 deploy/cloud_publish.py
+          '''
+        }
+      }
+    }
+    stage('Migrate, roll, verify SSO') {
+      when { expression { params.DEPLOY } }
+      steps {
+        withCredentials([sshUserPrivateKey(credentialsId: 'stag-arnatech-sa-01', keyFileVariable: 'SSO_SSH_KEY')]) {
+          sh '''
+            set -eu
+            set +x
+            python3 deploy/cloud_release.py "$SSO_SSH_KEY" root@172.105.124.43
+          '''
+        }
+      }
+    }
+  }
+  post { always { archiveArtifacts artifacts: 'output/sso-release.json', allowEmptyArchive: true } }
+}

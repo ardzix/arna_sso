@@ -75,11 +75,7 @@ def workspace_ids(member):
         raise WorkspaceUnavailable() from exc
 
 
-def smart_home_proof(user):
-    if (settings.SIMPLE_JWT["ALGORITHM"] != "RS256"
-            or settings.SIMPLE_JWT.get("USER_ID_CLAIM", "user_id") in {
-                "sub", "organization_id", "tenant_id", "principal_type", "permissions", "aud", "iss", "jti", "exp", "iat", "token_type"}):
-        raise WorkspaceUnavailable()
+def verified_workspace(user):
     member = OrganizationMember.objects.select_related("organization", "user").filter(user=user, is_session_active=True).first()
     if not user.is_active or member is None:
         raise PermissionDenied("Select an active organization before opening Smart Home.")
@@ -94,15 +90,23 @@ def smart_home_proof(user):
         active_tenant_id=member.active_tenant_id).first()
     if fresh is None:
         raise PermissionDenied("The active organization or workspace changed. Retry sign-in.")
-    member = fresh
+    return fresh, UUID(selected)
+
+
+def smart_home_proof(member, tenant_id, *, now, lifetime):
+    if (settings.SIMPLE_JWT["ALGORITHM"] != "RS256"
+            or settings.SIMPLE_JWT.get("USER_ID_CLAIM", "user_id") in {
+                "sub", "organization_id", "tenant_id", "principal_type", "permissions", "aud", "iss", "jti", "exp", "iat", "token_type"}):
+        raise WorkspaceUnavailable()
+    user = member.user
     token = AccessToken.for_user(user)
     # A resource proof must not authenticate as a central SimpleJWT session.
     # Central JWTAuthentication resolves users by USER_ID_CLAIM, independently of aud.
     token.payload.pop(settings.SIMPLE_JWT.get("USER_ID_CLAIM", "user_id"), None)
-    token.set_exp(lifetime=timedelta(minutes=5))
+    token.set_exp(from_time=now, lifetime=timedelta(seconds=lifetime))
     token["iss"] = settings.SIMPLE_JWT.get("ISSUER") or "https://sso.arnatech.id"
     token["aud"], token["sub"] = SMART_HOME_CLIENT_ID, str(user.pk)
-    token["organization_id"], token["tenant_id"] = str(member.organization_id), selected
+    token["organization_id"], token["tenant_id"] = str(member.organization_id), str(tenant_id)
     token["principal_type"] = "user"
     from iam.effective import effective_access
     _, permissions = effective_access(user, member.organization)
@@ -110,7 +114,7 @@ def smart_home_proof(user):
         member.organization.owner_id == user.pk or "smart_home.home.create" in permissions
     ) else []
     # Product roles come from current HomeAccess; SSO grants only identity/workspace proof.
-    return {"access": encode_resource_token(token), "token_type": "Bearer", "expires_in": 300}
+    return {"access": encode_resource_token(token), "token_type": "Bearer", "expires_in": lifetime}
 
 
 @dataclass
