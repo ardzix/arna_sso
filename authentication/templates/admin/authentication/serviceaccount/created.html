@@ -1,0 +1,33 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a>
+  &rsaquo; <a href="{{ account_list_url }}">Service accounts</a>
+  &rsaquo; Created
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="content-main">
+  <p>Save the client secret to your backend secret manager before leaving this page. It is displayed once.</p>
+  <fieldset class="module aligned">
+    <div class="form-row">
+      <label for="service-client-id">Client ID</label>
+      <input id="service-client-id" class="vTextField" type="text" value="{{ client_id }}" readonly>
+    </div>
+    <div class="form-row">
+      <label for="service-account-id">Service ID</label>
+      <input id="service-account-id" class="vTextField" type="text" value="{{ service_id }}" readonly>
+    </div>
+    <div class="form-row">
+      <label for="service-client-secret">Client secret</label>
+      <input id="service-client-secret" class="vTextField" type="text" value="{{ client_secret }}" autocomplete="off" spellcheck="false" readonly>
+    </div>
+  </fieldset>
+  <div class="submit-row">
+    <a class="button" href="{{ account_list_url }}">Back to service accounts</a>
+    <a class="button" href="{{ add_account_url }}">Add another service account</a>
+  </div>
+</div>
+{% endblock %}

@@ -1,5 +1,11 @@
+import secrets
+
+from django import forms
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
+from django.template.response import TemplateResponse
+from django.urls import reverse
+from django.views.decorators.debug import sensitive_variables
 from .models import (
     User,
     CorsAllowedOrigin,
@@ -77,12 +83,66 @@ class SSOAllowedRedirectURIAdmin(admin.ModelAdmin):
     )
 
 
+class ServiceAccountAdminForm(forms.ModelForm):
+    @staticmethod
+    def _validate_string_list(values):
+        if values is None:
+            return []
+        if not isinstance(values, list) or any(
+            not isinstance(value, str) or not value or value != value.strip()
+            for value in values
+        ):
+            raise forms.ValidationError('Enter a JSON array of non-empty strings.')
+        return values
+
+    def clean_audiences(self):
+        values = self._validate_string_list(self.cleaned_data['audiences'])
+        if self.instance._state.adding and not values:
+            raise forms.ValidationError('Add at least one audience, for example ["storage"].')
+        return values
+
+    def clean_scopes(self):
+        return self._validate_string_list(self.cleaned_data['scopes'])
+
+
 @admin.register(ServiceAccount)
 class ServiceAccountAdmin(admin.ModelAdmin):
+    form = ServiceAccountAdminForm
     list_display = ("name", "client_id", "organization_id", "tenant_id", "is_active", "updated_at")
     list_filter = ("is_active",)
     search_fields = ("name", "client_id", "organization_id", "tenant_id")
-    readonly_fields = ("id", "client_secret_hash", "created_at", "updated_at")
+    readonly_fields = ("id", "created_at", "updated_at")
+    exclude = ("client_secret_hash",)
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        if db_field.name == "audiences":
+            kwargs["help_text"] = 'JSON array of API audiences, for example ["storage"].'
+        elif db_field.name == "scopes":
+            kwargs["help_text"] = 'JSON array of scopes, for example ["storage.event_media.upload"].'
+        return super().formfield_for_dbfield(db_field, request, **kwargs)
+
+    @sensitive_variables("raw_secret")
+    def save_model(self, request, obj, form, change):
+        if not change:
+            raw_secret = secrets.token_urlsafe(48)
+            obj.set_client_secret(raw_secret)
+            request._new_service_account_secret = raw_secret
+        super().save_model(request, obj, form, change)
+
+    def response_add(self, request, obj, post_url_continue=None):
+        response = TemplateResponse(request, "admin/authentication/serviceaccount/created.html", {
+            **self.admin_site.each_context(request),
+            "title": "Service account created",
+            "client_id": obj.client_id,
+            "service_id": obj.pk,
+            "client_secret": request._new_service_account_secret,
+            "account_list_url": reverse("admin:authentication_serviceaccount_changelist",
+                                        current_app=self.admin_site.name),
+            "add_account_url": reverse("admin:authentication_serviceaccount_add",
+                                       current_app=self.admin_site.name),
+        })
+        response["Cache-Control"] = "private, no-store"
+        return response
 
 
 @admin.register(SSOAuthorizationCode)
