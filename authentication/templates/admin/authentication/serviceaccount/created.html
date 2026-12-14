@@ -1,4 +1,10 @@
 {% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrahead %}
+{{ block.super }}
+<script src="{% static 'authentication/service_account_credentials.js' %}" defer></script>
+{% endblock %}
 
 {% block breadcrumbs %}
 <div class="breadcrumbs">
@@ -25,6 +31,11 @@
       <input id="service-client-secret" class="vTextField" type="text" value="{{ client_secret }}" autocomplete="off" spellcheck="false" readonly>
     </div>
   </fieldset>
+  <div class="submit-row">
+    <button class="button" id="copy-credentials" type="button" disabled>Copy to clipboard</button>
+    <button class="button" id="download-credentials" type="button" disabled>Download JSON</button>
+  </div>
+  <p id="credential-export-status" role="status"></p>
   <div class="submit-row">
     <a class="button" href="{{ account_list_url }}">Back to service accounts</a>
     <a class="button" href="{{ add_account_url }}">Add another service account</a>
