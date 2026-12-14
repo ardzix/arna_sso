@@ -32,6 +32,9 @@ class ServiceAccountAdminTests(TestCase):
     def test_admin_generated_secret_works_with_service_token_and_is_shown_once(self):
         response = self.client.post(self.add_url, self.data)
         self.assertContains(response, "Service account created")
+        self.assertContains(response, "Copy to clipboard")
+        self.assertContains(response, "Download JSON")
+        self.assertContains(response, "authentication/service_account_credentials.js")
         self.assertIn("no-store", response.headers["Cache-Control"])
         secret = response.context["client_secret"]
         self.assertGreaterEqual(len(secret), 64)
