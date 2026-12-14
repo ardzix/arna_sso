@@ -136,8 +136,13 @@ class MFASecurityTests(TestCase):
 
     def test_otp_replay_is_rejected_even_for_new_challenge(self):
         self.enable()
-        self.assertEqual(self.verify().status_code, 200)
-        self.assertEqual(self.verify().data["error"], "invalid_mfa_code")
+        now = timezone.now()
+        code = pyotp.TOTP(self.user.mfa_secret).at(now)
+        with patch("authentication.mfa.timezone.now", return_value=now):
+            self.assertEqual(self.verify(code=code).status_code, 200)
+            replay = self.verify(code=code)
+        self.assertEqual(replay.status_code, 400)
+        self.assertEqual(replay.data["error"], "invalid_mfa_code")
 
     def test_challenge_is_single_use_even_with_a_new_totp_counter(self):
         self.enable()
