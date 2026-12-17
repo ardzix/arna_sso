@@ -30,7 +30,12 @@ class ReleaseTests(unittest.TestCase):
         return {'Spec': {'TaskTemplate': {'ContainerSpec': {
             'Image': 'synthetic-old-image',
             'Env': ['SSO_RUNTIME_SECRET_PATH=/run/secrets/sso_runtime'],
-            'Configs': [{'ConfigName': 'synthetic-web-only', 'File': {'Name': '/etc/supervisor/conf.d/supervisord.conf'}}],
+            'Configs': [
+                {'ConfigName': 'synthetic-web-only', 'File': {'Name': '/etc/supervisor/conf.d/supervisord.conf'}},
+                {'ConfigName': release.PG_CA, 'ConfigID': 'fixture-ca',
+                 'File': {'Name': release.PG_CA_TARGET, 'Mode': 0o444}},
+            ],
+            'Hosts': [f'{release.PG_RELAY} {release.PG_HOST}'],
             'Secrets': [{'SecretID': 'id-' + kind, 'SecretName': 'name-' + kind, 'File': {'Name': target}}
                         for kind, target in [('runtime', 'sso_runtime'), ('private', 'sso_jwt_private'), ('public', 'sso_jwt_public')]]}}}}
 
@@ -42,8 +47,8 @@ class ReleaseTests(unittest.TestCase):
                 if args[-1] == release.PROCESS_ROLE_PROBE:
                     return json.dumps({'api': True, 'qcluster': False})
                 if '/run/secrets/sso_runtime' in args[-1]:
-                    return json.dumps({'SECRET_KEY': 'synthetic', 'DB_HOST': 'synthetic', 'DB_NAME': 'synthetic',
-                                       'DB_USER': 'synthetic', 'DB_PASSWORD': 'synthetic', 'DEBUG': 'false',
+                    return json.dumps({'SECRET_KEY': 'synthetic', **release.PG_BINDING,
+                                       'DB_PASSWORD': 'synthetic', 'DEBUG': 'false',
                                        'JWT_PRIVATE_KEY_PATH': '/run/secrets/sso_jwt_private',
                                        'JWT_PUBLIC_KEY_PATH': '/run/secrets/sso_jwt_public'})
                 return 'synthetic-key-material'
@@ -75,6 +80,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(record['migration_limit_mib'], 384)
         migrate = next(call.args[0] for call in run.call_args_list if call.args[0][:3] == ['docker', 'service', 'create'])
         self.assertNotIn('--constraint', migrate)
+        self.assertIn(f'source={release.PG_CA},target={release.PG_CA_TARGET},mode=0444', migrate)
+        self.assertIn(f'{release.PG_HOST}:{release.PG_RELAY}', migrate)
 
     def jenkins_measurement(self, peak=100 * 1024):
         return {**self.record, 'platform': 'linux/amd64', 'builder': release.CLOUD_ENDPOINT,
@@ -189,6 +196,17 @@ class ReleaseTests(unittest.TestCase):
         runtime = next(json.loads(kwargs['input']) for args, kwargs in calls
                        if args[:3] == ['docker', 'secret', 'create'] and '-runtime-' in args[3])
         self.assertEqual(runtime['SSO_SMTP_SECRET_PATH'], '/run/secrets/sso_smtp')
+        self.assertEqual({key: runtime[key] for key in release.PG_TLS}, release.PG_TLS)
+
+    def test_missing_postgres_ca_stops_before_creating_secrets(self):
+        baseline = self.baseline()
+        baseline['Spec']['TaskTemplate']['ContainerSpec']['Configs'].pop()
+        created = set()
+        with patch.object(release, 'inspect_service', return_value=baseline), \
+             patch.object(release, 'run', side_effect=self.simulate_roll(baseline, created)), \
+             self.assertRaisesRegex(RuntimeError, 'PostgreSQL CA'):
+            release.roll(self.commit, self.folder)
+        self.assertFalse(created)
 
     def test_retry_uses_fresh_immutable_secrets_and_preserves_original_snapshot(self):
         baseline = self.baseline()
