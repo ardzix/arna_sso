@@ -35,6 +35,18 @@ BUILDX_SHA256 = '903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf
 BUILDX_URL = f'https://github.com/docker/buildx/releases/download/v{BUILDX_VERSION}/buildx-v{BUILDX_VERSION}.linux-amd64'
 DEVICE_EXEMPTION_CONFIG = 'sso-device-authorize-exemption-v1'
 DEVICE_EXEMPTION_TARGET = '/run/sso-device-authorize-exemption.json'
+PG_CA = 'arna-pg-vps-ca-20261215'
+PG_CA_TARGET = '/run/secrets/arna_pg_vps_ca'
+PG_HOST = 'pg-prod.arnatech.internal'
+PG_RELAY = '172.18.0.1'
+PG_BINDING = {'DB_HOST': PG_HOST, 'DB_PORT': '15432',
+              'DB_USER': 'arna_sso_runtime', 'DB_NAME': 'sso_service_db'}
+PG_TLS = {'PGHOSTADDR': PG_RELAY, 'PGSSLMODE': 'verify-full', 'PGSSLROOTCERT': PG_CA_TARGET}
+PG_CHECK = (
+    'from django.db import connection; cursor=connection.cursor(); '
+    'cursor.execute("SELECT ssl AND NOT pg_is_in_recovery() FROM pg_stat_ssl WHERE pid=pg_backend_pid()"); '
+    'assert cursor.fetchone() == (True,), "SSO PostgreSQL TLS primary gate failed"'
+)
 PROCESS_ROLE_PROBE = '''from pathlib import Path
 import json
 commands = []
@@ -281,6 +293,16 @@ def build(commit, folder):
     print(json.dumps(record), flush=True)
 
 
+def postgres_ca(container):
+    configs = [item for item in (container.get('Configs') or [])
+               if item.get('File', {}).get('Name') == PG_CA_TARGET]
+    if (len(configs) != 1 or configs[0].get('ConfigName') != PG_CA
+            or not configs[0].get('ConfigID') or configs[0]['File'].get('Mode') != 0o444
+            or f'{PG_RELAY} {PG_HOST}' not in (container.get('Hosts') or [])):
+        raise RuntimeError('SSO lacks the approved PostgreSQL CA or relay')
+    return configs[0]
+
+
 def roll(commit, folder, *, migration_limit_mib=None):
     record = json.loads((folder / 'release.json').read_text())
     if record['commit'] != commit or record['tests'] != 'passed':
@@ -329,6 +351,11 @@ def roll(commit, folder, *, migration_limit_mib=None):
     environment.update(pointers)
     if not all(environment.get(name) for name in ('SECRET_KEY', 'DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD')):
         raise RuntimeError('Incomplete existing runtime configuration')
+    if any(environment.get(name) != expected for name, expected in PG_BINDING.items()):
+        raise RuntimeError('SSO runtime does not use the approved PostgreSQL binding')
+    ca = postgres_ca(cs)
+    environment.update(PG_TLS)
+    record['postgres_ca'] = ca
     if environment.get('DEBUG', '').lower() not in ('false', '0'):
         raise RuntimeError('Production debug must be disabled')
     keys = {}
@@ -354,7 +381,9 @@ def roll(commit, folder, *, migration_limit_mib=None):
     values = {'runtime': json.dumps(environment), 'private': keys['PRIVATE'], 'public': keys['PUBLIC']}
     for kind, name in secret_names.items():
         run(['docker', 'secret', 'create', name, '-'], input=values[kind])
-    options = ['--env', 'SSO_RUNTIME_SECRET_PATH=/run/secrets/sso_runtime', '--network', 'production']
+    options = ['--env', 'SSO_RUNTIME_SECRET_PATH=/run/secrets/sso_runtime', '--network', 'production',
+               '--config', f'source={ca["ConfigName"]},target={PG_CA_TARGET},mode=0444',
+               '--host', f'{PG_HOST}:{PG_RELAY}']
     for kind, target in [('runtime', 'sso_runtime'), ('private', 'sso_jwt_private'), ('public', 'sso_jwt_public')]:
         options += ['--secret', 'source=' + secret_names[kind] + ',target=' + target + ',mode=0400']
     for item in extra_secrets:
@@ -363,7 +392,9 @@ def roll(commit, folder, *, migration_limit_mib=None):
     limit = migration_limit_mib or MIGRATION_MAX_MIB
     try:
         run(['docker', 'service', 'create', '--detach=true', '--with-registry-auth', '--name', migrate, '--restart-condition', 'none',
-             '--limit-memory', f'{limit}M', *placement, '--entrypoint', 'python', *options, record['digest'], 'manage.py', 'migrate', '--noinput'])
+             '--limit-memory', f'{limit}M', *placement, '--entrypoint', 'python', *options, record['digest'],
+             'manage.py', 'shell', '-c',
+             PG_CHECK + '; from django.core.management import call_command; call_command("migrate", interactive=False)'])
         task = wait_task(migrate)
         record['migration_task'] = task
         record['migration'] = 'complete_exit_0'
@@ -415,6 +446,8 @@ def verify(commit, folder):
         raise RuntimeError('Wrong live digest')
     if info.get('UpdateStatus', {}).get('State') != 'completed':
         raise RuntimeError('Rollout not completed')
+    if postgres_ca(info['Spec']['TaskTemplate']['ContainerSpec']) != record.get('postgres_ca'):
+        raise RuntimeError('SSO runtime PostgreSQL CA differs from the tested release')
     names = run(['docker', 'ps', '--filter', 'label=com.docker.swarm.service.name=' + SERVICE, '--format', '{{.Names}}']).splitlines()
     if len(names) != 2:
         raise RuntimeError('Replica convergence failure')
@@ -425,6 +458,7 @@ def verify(commit, folder):
         expected_roles = record.get('baseline_process_roles')
         if not expected_roles or not expected_roles.get('api') or process_roles(name) != expected_roles:
             raise RuntimeError('Replica process roles differ from the verified baseline')
+        run(['docker', 'exec', name, 'python', 'manage.py', 'shell', '-c', PG_CHECK])
     for path in ('/health/live', '/health/ready'):
         run(['curl', '-fsS', '--max-time', '12', 'https://sso.arnatech.id' + path])
     record['status'] = 'verified'
