@@ -107,6 +107,19 @@ class ServiceTokenView(APIView):
             return Response({"error": "A configured audience is required."}, status=status.HTTP_400_BAD_REQUEST)
         token["scopes"] = service.scopes
         token["aud"] = audience
+        archive_scopes = {"storage.eoffice_archive.read", "storage.eoffice_archive.write", "storage.eoffice_archive.cleanup"}
+        archive_account = bool(archive_scopes.intersection(service.scopes))
+        if archive_account:
+            if (
+                set(service.scopes) - archive_scopes
+                or service.audiences != ["storage"]
+                or not service.organization_id
+                or not service.tenant_id
+            ):
+                return Response({"error": "E-Office archive requires a dedicated workspace-bound storage account."}, status=400)
+            token["token_type"] = "service"
+            token["tenant_id"] = str(service.tenant_id)
+            token.set_exp(lifetime=timedelta(minutes=5))
         if "sso.device.introspect" in service.scopes:
             if service.scopes != ["sso.device.introspect"] or service.audiences != ["arna-sso-devices"]:
                 return Response({"error": "Device introspection requires a dedicated service account with only its scope and audience."}, status=status.HTTP_400_BAD_REQUEST)
@@ -139,7 +152,7 @@ class ServiceTokenView(APIView):
             token["token_type"] = "service"
             token["tenant_id"] = str(service.tenant_id) if service.tenant_id else None
             token.set_exp(lifetime=timedelta(minutes=5))
-        expires_in = 300 if service.scopes in (["sso.whatsapp.register"], ["sso.device.introspect"], ["sso.smart_home.membership"]) else settings.SERVICE_ACCESS_TOKEN_LIFETIME_MINUTES * 60
+        expires_in = 300 if archive_account or service.scopes in (["sso.whatsapp.register"], ["sso.device.introspect"], ["sso.smart_home.membership"]) else settings.SERVICE_ACCESS_TOKEN_LIFETIME_MINUTES * 60
         encoded = str(token)
         if service.scopes == ["sso.smart_home.membership"]:
             from .smart_home_proof import encode_resource_token
