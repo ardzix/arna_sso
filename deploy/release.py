@@ -117,7 +117,7 @@ def test_image(image, pg_image=None, *, measure_migration=False):
     db = net + '-pg'
     import secrets
     password = secrets.token_urlsafe(32)
-    pg_image = pg_image or json.loads(run(['docker', 'inspect', 'postgres']))[0]['Image']
+    pg_image = pg_image or TEST_POSTGRES
     try:
         run(['docker', 'network', 'create', '--internal', net])
         run(['docker', 'run', '-d', '--name', db, '--network', net,
