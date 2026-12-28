@@ -33,6 +33,8 @@ CATALOG = {
     'crm.inbox.read': 'crm', 'crm.inbox.write': 'crm',
     'operations.read': 'operations', 'operations.write': 'operations', 'operations.manage': 'operations',
     'business_hub:read': 'levelup', 'business_hub:write': 'levelup',
+    'eoffice.read': 'eoffice', 'eoffice.write': 'eoffice',
+    'eoffice.approve': 'eoffice', 'eoffice.manage': 'eoffice',
 }
 ROLE_LIMIT = 100
 
