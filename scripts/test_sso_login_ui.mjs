@@ -10,12 +10,14 @@ const mfa = '/api/auth/mfa/verify/';
 const enrollmentRequest = '/api/auth/phone-enrollment/request/';
 const enrollmentVerify = '/api/auth/phone-enrollment/verify/';
 const enrollmentRequired = { phone_verification_required: true, phone_enrollment_token: 'synthetic-enrollment-token' };
+const whatsappUrl = 'https://wa.me/628111111111?text=OTP';
+const reverseChallenge = { method: 'reverse', whatsapp_url: whatsappUrl, retry_after: 60 };
 
 function page({ pkce = null, google = false } = {}) {
     const ids = ['status', 'methods', 'mfaForm', 'mfaToken', 'emailMethod', 'waMethod', 'passwordForm',
         'waForm', 'email', 'phone', 'password', 'cancelMfa', 'changePhone', 'waMode', 'otp', 'waCode',
         'waReverse', 'waChat', 'waSubmit', 'passkeyButton', 'rememberMe', 'phoneEnrollmentForm',
-        'enrollmentPhone', 'enrollmentCode', 'enrollmentOtp', 'enrollmentSubmit', 'enrollmentActions',
+        'enrollmentPhone', 'enrollmentCode', 'enrollmentChat', 'enrollmentOtp', 'enrollmentSubmit', 'enrollmentActions',
         'enrollmentChangePhone', 'enrollmentResend', 'enrollmentCancel'];
     let focused;
     const elements = new Map(ids.map(id => [id, {
@@ -171,7 +173,7 @@ test('a failed session completion leaves the choice intact and displays a retrya
     assert.equal(ui.assigned.length, 1);
 });
 
-test('phone enrollment follows MFA and preserves PKCE and Remember me through OTP verification', async () => {
+test('reverse phone enrollment follows MFA and preserves PKCE and Remember me through OTP verification', async () => {
     const pkce = { client_id: 'app', redirect_uri: 'https://app.example/callback', state: 'state', code_challenge: 'a'.repeat(43), code_challenge_method: 'S256' };
     const ui = page({ pkce });
     ui.elements.get('rememberMe').checked = true;
@@ -190,16 +192,18 @@ test('phone enrollment follows MFA and preserves PKCE and Remember me through OT
     assert.equal(ui.focused(), 'enrollmentPhone');
     assert.equal(ui.calls.some(call => call.path === complete), false);
 
-    ui.queue(enrollmentRequest, { retry_after: 60 });
+    ui.queue(enrollmentRequest, reverseChallenge);
     ui.elements.get('enrollmentPhone').value = '+62 811-1111-1111';
     await ui.submit('phoneEnrollmentForm');
     assert.deepEqual(ui.calls.at(-1).body, { phone_enrollment_token: enrollmentRequired.phone_enrollment_token, phone_number: '+6281111111111' });
     assert.equal(ui.calls.at(-1).headers.Authorization, undefined);
     assert.equal(ui.elements.get('enrollmentCode').hidden, false);
+    assert.equal(ui.elements.get('enrollmentChat').href, whatsappUrl);
     assert.equal(ui.elements.get('enrollmentOtp').required, true);
-    assert.equal(ui.focused(), 'enrollmentOtp');
+    assert.equal(ui.focused(), 'enrollmentChat');
     assert.match(ui.elements.get('status').textContent, /60 detik/);
     assert.equal(ui.calls.some(call => call.path === complete), false);
+    assert.deepEqual(ui.assigned, []);
 
     ui.queue(enrollmentVerify, { access: 'synthetic-verified-access', refresh: 'synthetic-refresh' });
     ui.queue(complete, { redirect_url: 'https://app.example/callback?code=synthetic' });
@@ -212,6 +216,7 @@ test('phone enrollment follows MFA and preserves PKCE and Remember me through OT
     assert.equal(ui.calls.at(-1).headers.Authorization, 'Bearer synthetic-verified-access');
     assert.equal(ui.elements.get('enrollmentPhone').value, '');
     assert.equal(ui.elements.get('enrollmentOtp').value, '');
+    assert.equal(ui.elements.get('enrollmentChat').href, undefined);
     assert.deepEqual(ui.assigned, ['https://app.example/callback?code=synthetic']);
 });
 
@@ -238,7 +243,7 @@ test('passkey completion opens phone enrollment before the browser session', asy
     assert.equal(ui.calls.some(call => call.path === complete), false);
 });
 
-test('phone enrollment supports retry, resend and changing the requested number', async () => {
+test('reverse phone enrollment supports retry, a new chat link and changing the requested number', async () => {
     const ui = page();
     ui.queue(login, enrollmentRequired);
     await ui.submit('passwordForm');
@@ -248,12 +253,12 @@ test('phone enrollment supports retry, resend and changing the requested number'
     assert.equal(ui.calls.length, 1);
 
     ui.elements.get('enrollmentPhone').value = '081111111111';
-    ui.queue(enrollmentRequest, { detail: 'Coba kirim lagi.' }, 503);
+    ui.queue(enrollmentRequest, { detail: 'Coba lagi.' }, 503);
     await ui.submit('phoneEnrollmentForm');
-    assert.equal(ui.elements.get('status').textContent, 'Coba kirim lagi.');
+    assert.equal(ui.elements.get('status').textContent, 'Coba lagi.');
     assert.equal(ui.elements.get('enrollmentPhone').disabled, false);
 
-    ui.queue(enrollmentRequest, {});
+    ui.queue(enrollmentRequest, reverseChallenge);
     await ui.submit('phoneEnrollmentForm');
     ui.elements.get('enrollmentOtp').value = '123456';
     ui.queue(enrollmentVerify, { detail: 'Kode tidak valid.' }, 400);
@@ -262,22 +267,42 @@ test('phone enrollment supports retry, resend and changing the requested number'
     assert.equal(ui.elements.get('status').textContent, 'Kode tidak valid.');
     assert.equal(ui.calls.some(call => call.path === complete), false);
 
-    ui.queue(enrollmentRequest, {});
+    const replacementUrl = 'https://wa.me/628222222222?text=OTP';
+    ui.queue(enrollmentRequest, { ...reverseChallenge, whatsapp_url: replacementUrl });
     ui.elements.get('enrollmentResend').onclick();
     await ui.settle();
     assert.equal(ui.calls.at(-1).body.phone_number, '081111111111');
     assert.equal(ui.elements.get('enrollmentOtp').value, '');
-    assert.equal(ui.focused(), 'enrollmentOtp');
+    assert.equal(ui.elements.get('enrollmentChat').href, replacementUrl);
+    assert.equal(ui.focused(), 'enrollmentChat');
 
     ui.elements.get('enrollmentChangePhone').onclick();
     assert.equal(ui.elements.get('enrollmentPhone').disabled, false);
     assert.equal(ui.elements.get('enrollmentCode').hidden, true);
+    assert.equal(ui.elements.get('enrollmentChat').href, undefined);
     assert.equal(ui.elements.get('enrollmentOtp').required, false);
     assert.equal(ui.focused(), 'enrollmentPhone');
     ui.elements.get('enrollmentPhone').value = '082222222222';
-    ui.queue(enrollmentRequest, {});
+    ui.queue(enrollmentRequest, reverseChallenge);
     await ui.submit('phoneEnrollmentForm');
     assert.equal(ui.calls.at(-1).body.phone_number, '082222222222');
+    assert.equal(ui.elements.get('enrollmentChat').href, whatsappUrl);
+});
+
+test('reverse phone enrollment rejects chat links outside the expected WhatsApp URL', async () => {
+    const ui = page();
+    ui.queue(login, enrollmentRequired);
+    await ui.submit('passwordForm');
+    ui.elements.get('enrollmentPhone').value = '081111111111';
+    for (const whatsapp_url of ['http://wa.me/628111111111?text=OTP', 'https://wa.me.example/628111111111?text=OTP', 'javascript:alert(1)']) {
+        ui.queue(enrollmentRequest, { ...reverseChallenge, whatsapp_url });
+        await ui.submit('phoneEnrollmentForm');
+        assert.equal(ui.elements.get('enrollmentChat').href, undefined);
+        assert.equal(ui.elements.get('enrollmentCode').hidden, true);
+        assert.equal(ui.elements.get('enrollmentPhone').disabled, false);
+        assert.match(ui.elements.get('status').textContent, /Tautan WhatsApp/);
+    }
+    assert.deepEqual(ui.assigned, []);
 });
 
 test('canceling or expiring phone enrollment clears the challenge and preserves the Remember me preference', async () => {
@@ -286,21 +311,28 @@ test('canceling or expiring phone enrollment clears the challenge and preserves 
     ui.queue(login, enrollmentRequired);
     await ui.submit('passwordForm');
     ui.elements.get('enrollmentPhone').value = '081111111111';
+    ui.queue(enrollmentRequest, reverseChallenge);
+    await ui.submit('phoneEnrollmentForm');
     ui.elements.get('enrollmentCancel').onclick();
     await ui.submit('phoneEnrollmentForm');
-    assert.equal(ui.calls.length, 1);
+    assert.equal(ui.calls.length, 2);
     assert.equal(ui.elements.get('enrollmentPhone').value, '');
+    assert.equal(ui.elements.get('enrollmentChat').href, undefined);
     assert.equal(ui.elements.get('methods').hidden, false);
     assert.equal(ui.elements.get('rememberMe').checked, true);
     assert.equal(ui.focused(), 'email');
 
     ui.queue(login, enrollmentRequired);
     await ui.submit('passwordForm');
-    ui.queue(enrollmentRequest, { error: 'phone_enrollment_expired' }, 401);
     ui.elements.get('enrollmentPhone').value = '081111111111';
+    ui.queue(enrollmentRequest, reverseChallenge);
+    await ui.submit('phoneEnrollmentForm');
+    ui.elements.get('enrollmentOtp').value = '123456';
+    ui.queue(enrollmentVerify, { error: 'phone_enrollment_expired' }, 401);
     await ui.submit('phoneEnrollmentForm');
     assert.equal(ui.elements.get('phoneEnrollmentForm').hidden, true);
     assert.equal(ui.elements.get('methods').hidden, false);
     assert.equal(ui.elements.get('rememberMe').checked, true);
+    assert.equal(ui.elements.get('enrollmentChat').href, undefined);
     assert.match(ui.elements.get('status').textContent, /Silakan masuk kembali/);
 });

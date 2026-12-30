@@ -74,10 +74,11 @@
         enrollmentPhone = null;
         el("enrollmentPhone").disabled = false;
         el("enrollmentCode").hidden = true;
+        el("enrollmentChat").removeAttribute("href");
         el("enrollmentOtp").required = false;
         el("enrollmentOtp").value = "";
         el("enrollmentActions").hidden = true;
-        el("enrollmentSubmit").textContent = "Kirim kode";
+        el("enrollmentSubmit").textContent = "Lanjutkan";
     }
 
     function closePhoneEnrollment() {
@@ -147,22 +148,29 @@
     };
     el("cancelMfa").onclick = () => { resetMfa(); status(""); };
 
-    async function sendEnrollmentCode(phone) {
+    async function prepareEnrollmentCode(phone) {
         const data = await request("/api/auth/phone-enrollment/request/", {
             phone_enrollment_token: phoneEnrollmentToken, phone_number: phone,
         });
+        const chatUrl = data.whatsapp_url;
+        if (data.method !== "reverse" || typeof chatUrl !== "string" || !/^https:\/\/wa\.me\/[0-9]{8,15}\?text=OTP$/.test(chatUrl)) {
+            resetPhoneEnrollmentCode();
+            el("enrollmentPhone").focus();
+            throw new Error("Tautan WhatsApp untuk verifikasi tidak tersedia. Coba lagi.");
+        }
         enrollmentPhone = phone;
         el("enrollmentPhone").disabled = true;
+        el("enrollmentChat").href = chatUrl;
         el("enrollmentCode").hidden = false;
         el("enrollmentOtp").required = true;
         el("enrollmentOtp").value = "";
         el("enrollmentActions").hidden = false;
         el("enrollmentSubmit").textContent = "Verifikasi kode";
-        el("enrollmentOtp").focus();
+        el("enrollmentChat").focus();
         const wait = Number.isInteger(data.retry_after) && data.retry_after > 0
-            ? " Anda bisa mengirim ulang kode dalam " + data.retry_after + " detik."
+            ? " Anda bisa meminta kode baru dalam " + data.retry_after + " detik."
             : "";
-        status("Periksa WhatsApp Anda untuk kode verifikasi." + wait);
+        status("Buka WhatsApp untuk meminta kode verifikasi." + wait);
     }
 
     el("phoneEnrollmentForm").onsubmit = (event) => {
@@ -180,11 +188,11 @@
             }
             const phone = el("enrollmentPhone").value.replace(/[\s().-]/g, "");
             if (!/^\+?\d{8,15}$/.test(phone)) throw new Error("Masukkan nomor WhatsApp yang valid.");
-            await sendEnrollmentCode(phone);
+            await prepareEnrollmentCode(phone);
         });
     };
     el("enrollmentResend").onclick = () => {
-        if (phoneEnrollmentToken && enrollmentPhone) run(() => sendEnrollmentCode(enrollmentPhone));
+        if (phoneEnrollmentToken && enrollmentPhone) run(() => prepareEnrollmentCode(enrollmentPhone));
     };
     el("enrollmentChangePhone").onclick = () => {
         resetPhoneEnrollmentCode();

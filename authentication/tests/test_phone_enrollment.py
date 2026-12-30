@@ -12,13 +12,14 @@ from requests import Timeout
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
+from authentication.libs.utils import send_otp_to_n8n
 from authentication.models import PhoneEnrollment, PhoneEnrollmentDeliveryBucket, User
 from authentication.phone_enrollment import MAX_GUESSES, MAX_SENDS, phone_enrollment_response
 from authentication.phone_policy import phone_verification_required
 from authentication.remember_me import revoke_all_browsers
 
 
-@override_settings(SSO_REQUIRE_VERIFIED_PHONE=True)
+@override_settings(SSO_REQUIRE_VERIFIED_PHONE=True, SSO_REVERSE_WHATSAPP_NUMBER="+6280000123456")
 class PhoneEnrollmentTests(TestCase):
     request_url = "/api/auth/phone-enrollment/request/"
     verify_url = "/api/auth/phone-enrollment/verify/"
@@ -31,7 +32,7 @@ class PhoneEnrollmentTests(TestCase):
             email="enrollment@example.test", password="synthetic-password", is_active=True,
         )
         self.token = self.issue(self.user)
-        patcher = patch("authentication.phone_enrollment.send_otp_whatsapp")
+        patcher = patch("authentication.phone_enrollment.send_otp_to_n8n")
         self.sender = patcher.start()
         self.addCleanup(patcher.stop)
         self.client = APIClient()
@@ -60,6 +61,9 @@ class PhoneEnrollmentTests(TestCase):
     def send_and_get_code(self, **kwargs):
         response = self.request_code(**kwargs)
         self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(response.json()["method"], "reverse")
+        self.assertEqual(response.json()["whatsapp_url"], "https://wa.me/6280000123456?text=OTP")
+        self.assertNotIn("otp", response.json())
         return self.sender.call_args.args[1]
 
     def test_verified_phone_is_required_and_number_format_is_bounded(self):
@@ -176,8 +180,36 @@ class PhoneEnrollmentTests(TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["error"], "phone_delivery_unavailable")
         self.assertNotIn("synthetic-provider-detail", str(response.json()))
+        self.assertNotIn("whatsapp_url", response.json())
         self.assertEqual(response.headers["Retry-After"], "60")
         self.assertEqual(self.request_code().status_code, 429)
+
+    @override_settings(SSO_REVERSE_WHATSAPP_NUMBER="invalid?destination")
+    def test_invalid_chat_configuration_does_not_publish_an_otp(self):
+        result = self.request_code()
+        self.assertEqual(result.status_code, 503)
+        self.assertNotIn("whatsapp_url", result.json())
+        self.assertFalse(PhoneEnrollment.objects.get(user=self.user).otp_digest)
+        self.sender.assert_not_called()
+
+    @override_settings(
+        N8N_WEBHOOK_URL="https://n8n.example.test/webhook/",
+        N8N_WEBHOOK_ID="test-route",
+        N8N_WEBHOOK_AUTH_TOKEN="synthetic-auth",
+    )
+    @patch("authentication.libs.utils.requests.post")
+    def test_reverse_webhook_keeps_existing_payload_and_does_not_follow_redirects(self, post):
+        self.sender.side_effect = send_otp_to_n8n
+        post.return_value.status_code = 202
+        post.return_value.json.return_value = {"message": "ready"}
+        otp = self.send_and_get_code()
+        post.assert_called_once_with(
+            "https://n8n.example.test/webhook/test-route",
+            json={"phone_number": self.normalized_phone, "otp": otp},
+            headers={"Content-Type": "application/json", "Authorization": "synthetic-auth"},
+            timeout=10, allow_redirects=False,
+        )
+        self.assertEqual(self.verify(otp).status_code, 200)
 
 
 @override_settings(SSO_REQUIRE_VERIFIED_PHONE=True)
@@ -187,7 +219,7 @@ class PhoneEnrollmentConcurrencyTests(TransactionTestCase):
         cache.clear()
         user = User.objects.create_user(email="parallel-enrollment@example.test", is_active=True)
         token = phone_enrollment_response(user)["phone_enrollment_token"]
-        with patch("authentication.phone_enrollment.send_otp_whatsapp") as sender:
+        with patch("authentication.phone_enrollment.send_otp_to_n8n") as sender:
             response = APIClient().post(
                 PhoneEnrollmentTests.request_url,
                 {"phone_enrollment_token": token, "phone_number": PhoneEnrollmentTests.sample_phone},

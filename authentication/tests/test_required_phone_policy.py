@@ -62,7 +62,7 @@ class RequiredPhonePolicyTests(APITestCase):
         registered.assert_called_once()
         self.assertFalse(User.objects.get(email=email).is_active)
 
-    @patch("authentication.phone_enrollment.send_otp_whatsapp")
+    @patch("authentication.phone_enrollment.send_otp_to_n8n")
     def test_password_enrollment_opens_remembered_pkce_session_only_after_otp(self, send_otp):
         enrollment = self.assert_enrollment_only(self.password_login())
         denied = self.client.get(reverse("manage_user"), HTTP_AUTHORIZATION=f"Bearer {enrollment}")
@@ -71,6 +71,7 @@ class RequiredPhonePolicyTests(APITestCase):
             "phone_enrollment_token": enrollment, "phone_number": "081234567810",
         })
         self.assertEqual(requested.status_code, 200)
+        self.assertEqual(requested.data["method"], "reverse")
         sent_phone, otp = send_otp.call_args.args[:2]
         self.assertEqual(sent_phone, "6281234567810")
         verified = self.client.post("/api/auth/phone-enrollment/verify/", {

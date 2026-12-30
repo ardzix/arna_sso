@@ -4,6 +4,7 @@ import secrets
 from datetime import timedelta
 from math import ceil
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
@@ -19,7 +20,7 @@ from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
 from .browser_auth import remember_fingerprint, stamp_browser_auth
-from .libs.utils import generate_otp, send_otp_whatsapp
+from .libs.utils import generate_otp, send_otp_to_n8n
 from .models import PhoneEnrollment, PhoneEnrollmentDeliveryBucket, User, UserBrowserSecurityState
 from .phone_policy import canonical_phone_number, phone_verification_required
 from .remember_me import _locked_security_state, secret_hash
@@ -117,6 +118,13 @@ def _throttled(wait):
     return _problem("phone_enrollment_throttled", "Tunggu sebelum meminta atau memasukkan kode lagi.", 429, wait)
 
 
+def _delivery_unavailable(retry_after=None):
+    return _problem(
+        "phone_delivery_unavailable", "Verifikasi WhatsApp sedang tidak tersedia. Coba lagi sebentar lagi.",
+        503, retry_after,
+    )
+
+
 class PhoneEnrollmentIPThrottle(SimpleRateThrottle):
     scope = "phone_enrollment_ip"
     rate = "40/min"
@@ -134,7 +142,7 @@ class PhoneEnrollmentView(APIView):
 
 class PhoneEnrollmentRequestView(PhoneEnrollmentView):
     @swagger_auto_schema(
-        operation_description="Request a WhatsApp code using the enrollment credential returned after sign-in.",
+        operation_description="Prepare a reverse WhatsApp OTP after sign-in. Open the returned chat link to receive the code.",
         security=[],
         request_body=openapi.Schema(
             type=openapi.TYPE_OBJECT,
@@ -144,7 +152,15 @@ class PhoneEnrollmentRequestView(PhoneEnrollmentView):
                 "phone_number": openapi.Schema(type=openapi.TYPE_STRING, max_length=32),
             },
         ),
-        responses={200: "Code delivered to WhatsApp", 401: "Enrollment expired", 429: "Retry later"},
+        responses={
+            200: openapi.Schema(type=openapi.TYPE_OBJECT, properties={
+                "method": openapi.Schema(type=openapi.TYPE_STRING, enum=["reverse"]),
+                "whatsapp_url": openapi.Schema(type=openapi.TYPE_STRING, format=openapi.FORMAT_URI),
+                "message": openapi.Schema(type=openapi.TYPE_STRING),
+                "retry_after": openapi.Schema(type=openapi.TYPE_INTEGER),
+            }),
+            401: "Enrollment expired", 429: "Retry later", 503: "WhatsApp verification unavailable",
+        },
     )
     def post(self, request):
         if not isinstance(request.data, dict):
@@ -171,6 +187,10 @@ class PhoneEnrollmentRequestView(PhoneEnrollmentView):
             if User.objects.filter(phone_number=phone).exclude(pk=user.pk).exists():
                 return _phone_unavailable()
 
+            chat_number = settings.SSO_REVERSE_WHATSAPP_NUMBER.strip().removeprefix("+")
+            if not re.fullmatch(r"[1-9][0-9]{7,14}", chat_number):
+                return _delivery_unavailable()
+
             phone_hash = salted_hmac("arna.sso.phone-enrollment.delivery.v1", phone, algorithm="sha256").hexdigest()
             delivery, _ = PhoneEnrollmentDeliveryBucket.objects.select_for_update().get_or_create(
                 phone_hash=phone_hash, defaults={"window_started_at": now},
@@ -194,15 +214,17 @@ class PhoneEnrollmentRequestView(PhoneEnrollmentView):
             delivery.send_count += 1
             delivery.save(update_fields=("window_started_at", "send_count"))
 
-        # Send outside the database locks and keep provider errors out of the response.
+        # Prepare the OTP outside database locks. n8n replies when the user starts the chat.
         try:
-            send_otp_whatsapp(phone, otp, timeout=10)
+            send_otp_to_n8n(phone, otp, timeout=10)
         except (RequestException, ValueError):
-            return _problem(
-                "phone_delivery_unavailable", "WhatsApp sedang tidak tersedia. Coba kirim ulang sebentar lagi.",
-                503, RESEND_SECONDS,
-            )
-        return Response({"message": "Kode verifikasi dikirim melalui WhatsApp.", "retry_after": RESEND_SECONDS})
+            return _delivery_unavailable(RESEND_SECONDS)
+        return Response({
+            "method": "reverse",
+            "whatsapp_url": f"https://wa.me/{chat_number}?text=OTP",
+            "message": "Buka WhatsApp dan kirim pesan OTP dari nomor yang Anda masukkan.",
+            "retry_after": RESEND_SECONDS,
+        })
 
 
 class PhoneEnrollmentVerifyView(PhoneEnrollmentView):
