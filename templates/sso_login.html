@@ -6,212 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Arna SSO Login</title>
     <script src="{% static 'authentication/sso_theme.js' %}"></script>
-    <style>
-        :root {
-            color-scheme: light;
-            --bg: #f7f8fb;
-            --panel: #ffffff;
-            --text: #172033;
-            --muted: #637083;
-            --line: #d8deea;
-            --primary: #0d6efd;
-            --primary-dark: #084db5;
-            --danger: #b42318;
-            --ok: #067647;
-            --input: #ffffff;
-            --secondary: #edf3ff;
-            --method: #f2f5fa;
-            --selected: #e0ecff;
-            --primary-hover: #084db5;
-            --shadow: rgba(23, 32, 51, 0.08);
-        }
-
-        :root[data-theme="dark"] {
-            color-scheme: dark;
-            --bg: #0b1120;
-            --panel: #111c2f;
-            --text: #e8edf6;
-            --muted: #aab9d0;
-            --line: #33435c;
-            --primary: #176bd8;
-            --primary-dark: #9bc2ff;
-            --danger: #ffb4ab;
-            --ok: #7fdfb5;
-            --input: #0f1a2d;
-            --secondary: #1c3151;
-            --method: #1b293f;
-            --selected: #253d63;
-            --primary-hover: #0d5fce;
-            --shadow: rgba(0, 0, 0, 0.3);
-        }
-
-        @media (prefers-color-scheme: dark) {
-            :root:not([data-theme="light"]) {
-                color-scheme: dark;
-                --bg: #0b1120;
-                --panel: #111c2f;
-                --text: #e8edf6;
-                --muted: #aab9d0;
-                --line: #33435c;
-                --primary: #176bd8;
-                --primary-dark: #9bc2ff;
-                --danger: #ffb4ab;
-                --ok: #7fdfb5;
-                --input: #0f1a2d;
-                --secondary: #1c3151;
-                --method: #1b293f;
-                --selected: #253d63;
-                --primary-hover: #0d5fce;
-                --shadow: rgba(0, 0, 0, 0.3);
-            }
-        }
-
-        * {
-            box-sizing: border-box;
-        }
-
-        body {
-            margin: 0;
-            min-height: 100vh;
-            min-height: 100svh;
-            display: grid;
-            place-items: center;
-            padding: 24px;
-            background: var(--bg);
-            color: var(--text);
-            font-family: Arial, Helvetica, sans-serif;
-        }
-
-        main {
-            width: min(100%, 460px);
-            background: var(--panel);
-            border: 1px solid var(--line);
-            border-radius: 8px;
-            padding: 28px;
-            box-shadow: 0 16px 44px var(--shadow);
-        }
-
-        .login-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-        .login-header h1 { margin: 0; }
-        .theme-picker { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-        .theme-picker label { margin: 0; font-size: 13px; color: var(--muted); }
-        .theme-picker select { width: auto; min-width: 110px; }
-        a { color: var(--primary-dark); }
-
-        h1 {
-            margin: 0 0 8px;
-            font-size: 24px;
-            line-height: 1.25;
-        }
-
-        p {
-            margin: 0 0 22px;
-            color: var(--muted);
-            line-height: 1.45;
-        }
-
-        label {
-            display: block;
-            margin: 14px 0 6px;
-            font-size: 14px;
-            font-weight: 700;
-        }
-
-        input, select {
-            width: 100%;
-            height: 42px;
-            border: 1px solid var(--line);
-            border-radius: 6px;
-            padding: 0 12px;
-            font-size: 15px;
-            background: var(--input);
-            color: var(--text);
-        }
-
-        button {
-            width: 100%;
-            min-height: 42px;
-            border: 0;
-            border-radius: 6px;
-            padding: 10px 14px;
-            font-size: 15px;
-            font-weight: 700;
-            cursor: pointer;
-        }
-
-        button:disabled {
-            cursor: not-allowed;
-            opacity: 0.65;
-        }
-
-        .primary {
-            margin-top: 18px;
-            background: var(--primary);
-            color: #fff;
-        }
-
-        .primary:hover:not(:disabled) {
-            background: var(--primary-hover);
-        }
-
-        .secondary {
-            margin-top: 10px;
-            background: var(--secondary);
-            color: var(--primary-dark);
-        }
-
-        .divider {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            margin: 22px 0 8px;
-            color: var(--muted);
-            font-size: 13px;
-        }
-
-        .divider::before,
-        .divider::after {
-            content: "";
-            flex: 1;
-            height: 1px;
-            background: var(--line);
-        }
-
-        .status {
-            margin-top: 16px;
-            min-height: 20px;
-            color: var(--muted);
-            font-size: 14px;
-            line-height: 1.4;
-        }
-
-        .error {
-            color: var(--danger);
-        }
-
-        .success {
-            color: var(--ok);
-        }
-
-        [hidden] { display: none !important; }
-        .method-picker { display: flex; gap: 8px; margin: 8px 0 12px; }
-        .method-picker button { background: var(--method); color: var(--text); }
-        .method-picker button[aria-pressed="true"] { background: var(--selected); color: var(--primary-dark); }
-        .actions { margin-top: 12px; display: grid; gap: 8px; }
-        .actions a { color: var(--primary-dark); text-align: center; }
-        .hint { margin: 8px 0 0; font-size: 13px; }
-        .google { display: flex; justify-content: center; margin-top: 10px; min-height: 40px; }
-        /* Keep Google's iframe canvas transparent while its own theme styles the button. */
-        .google iframe { color-scheme: normal; }
-        .remember-choice { margin-top: 18px; }
-        .remember-choice label { display: flex; align-items: flex-start; gap: 10px; margin: 0; font-weight: 400; line-height: 1.4; cursor: pointer; }
-        .remember-choice input { flex: 0 0 18px; width: 18px; height: 18px; margin: 1px 0 0; padding: 0; accent-color: var(--primary); }
-        .remember-choice .hint { margin: 5px 0 0 28px; }
-        button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
-            outline: 2px solid var(--primary-dark); outline-offset: 2px;
-        }
-        @media (max-width: 400px) { body { padding: 14px; } main { padding: 20px; } }
-    </style>
+    <link rel="stylesheet" href="{% static 'authentication/sso_browser.css' %}">
 </head>
 <body>
     <main>
@@ -231,7 +26,7 @@
             <a href="{% url 'sso_login_page' %}">Masuk langsung ke Arna SSO</a>
         {% elif browser_user %}
             <p>Anda masuk sebagai <strong>{{ browser_user.email }}</strong>. Aplikasi yang terhubung dapat menggunakan sesi ini.</p>
-            <div class="actions"><a href="https://account.arnatech.id/">Buka dashboard akun</a></div>
+            <div class="actions"><a href="{{ account_home }}">Buka dashboard akun</a></div>
             <form method="post" action="{% url 'sso_browser_logout' %}">
                 {% csrf_token %}
                 <button class="secondary" type="submit">Keluar dari Arna SSO</button>
@@ -242,9 +37,13 @@
                 <button class="secondary" type="submit">Keluar dari semua perangkat</button>
             </form>
         {% else %}
-            <p>Pilih metode untuk masuk ke akun Anda.</p>
             <noscript><p class="error">Aktifkan JavaScript untuk menggunakan formulir ini.</p></noscript>
             <div id="methods">
+                {% if login_config.manageIdentity %}
+                    <p>Masuk kembali untuk mengubah email atau nomor WhatsApp akun Anda.</p>
+                {% else %}
+                    <p>Pilih metode untuk masuk ke akun Anda.</p>
+                {% endif %}
                 <button id="passkeyButton" class="secondary" type="button">Masuk dengan passkey</button>
                 {% if login_config.googleClientId %}
                     <div id="googleButton" class="google" aria-label="Masuk dengan Google"></div>
@@ -262,6 +61,9 @@
                     <input id="password" type="password" autocomplete="current-password" required>
                     <button class="primary" type="submit">Masuk</button>
                 </form>
+                <div class="actions">
+                    <a href="https://account.arnatech.id/auth/forgot-password">Lupa password?</a>
+                </div>
                 <form id="waForm" method="post" hidden>
                     <label for="phone">Nomor WhatsApp</label>
                     <input id="phone" type="tel" autocomplete="tel" placeholder="08…" required>
@@ -290,7 +92,35 @@
                 <button class="primary" type="submit">Verifikasi MFA</button>
                 <button id="cancelMfa" class="secondary" type="button">Kembali ke pilihan login</button>
             </form>
-            <div class="remember-choice">
+            <form id="phoneEnrollmentForm" method="post" aria-labelledby="phoneEnrollmentTitle" hidden>
+                <h2 id="phoneEnrollmentTitle">Verifikasi nomor WhatsApp</h2>
+                <p id="phoneEnrollmentHelp" class="hint">Tambahkan nomor WhatsApp ke akun Anda. Langkah ini bisa dilewati.</p>
+                <div id="enrollmentFields">
+                    <label for="enrollmentPhone">Nomor WhatsApp</label>
+                    <input id="enrollmentPhone" type="tel" autocomplete="tel" placeholder="08…" required aria-describedby="phoneEnrollmentHelp">
+                    <div id="enrollmentCode" hidden>
+                        <div class="actions">
+                            <a id="enrollmentChat" target="_blank" rel="noopener noreferrer" aria-describedby="enrollmentChatHelp">Buka WhatsApp</a>
+                            <p id="enrollmentChatHelp" class="hint">Gunakan akun WhatsApp dengan nomor yang sama seperti di atas dan kirim pesan <strong>OTP</strong>. Masukkan kode dari balasannya di bawah.</p>
+                        </div>
+                        <label for="enrollmentOtp">Kode WhatsApp</label>
+                        <input id="enrollmentOtp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+                    </div>
+                    <button id="enrollmentSubmit" class="primary" type="submit">Lanjutkan</button>
+                    <div id="enrollmentActions" class="phone-enrollment-actions" hidden>
+                        <button id="enrollmentChangePhone" class="secondary" type="button">Ganti nomor</button>
+                        <button id="enrollmentResend" class="secondary" type="button">Minta kode baru</button>
+                    </div>
+                </div>
+                <button id="enrollmentSkip" class="secondary" type="button">Lewati</button>
+            </form>
+            <div id="phoneEnrollmentChoice" class="remember-choice"{% if login_config.manageIdentity %} hidden{% endif %}>
+                <label for="offerPhoneEnrollment">
+                    <input id="offerPhoneEnrollment" type="checkbox" autocomplete="off">
+                    <span>Tambahkan dan verifikasi nomor WhatsApp (opsional)</span>
+                </label>
+            </div>
+            <div id="rememberChoice" class="remember-choice">
                 <label for="rememberMe">
                     <input id="rememberMe" name="remember_me" type="checkbox" aria-describedby="rememberMeHelp">
                     <span>Ingat saya di perangkat ini</span>
@@ -298,6 +128,9 @@
                 <p id="rememberMeHelp" class="hint">Gunakan hanya di perangkat pribadi. Maksimal 30 hari.</p>
             </div>
             <div id="status" class="status" role="status" aria-live="polite"></div>
+            {% if not login_config.manageIdentity %}
+                <div class="actions"><a href="{{ register_url }}">Daftar dengan email</a></div>
+            {% endif %}
             {{ login_config|json_script:"sso-login-config" }}
             <script src="{% static 'authentication/sso_login.js' %}" defer></script>
         {% endif %}

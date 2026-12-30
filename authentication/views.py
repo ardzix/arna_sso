@@ -1,4 +1,4 @@
-from authentication.browser_auth import stamp_browser_auth
+from authentication.browser_auth import interactive_login_payload
 import pyotp
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -530,17 +530,12 @@ class MFAAwareLoginView(APIView):
                     status=status.HTTP_200_OK,
                 )
             else:
-                # MFA is not enabled, return the JWT tokens
-                refresh = MyTokenObtainPairSerializer.get_token(user)
                 # Emit signal to log login asynchronously
                 user_logged_in.send(
                     sender=self.__class__, user=user, metadata={"email": user.email}
                 )
                 return Response(
-                    {
-                        "refresh": str(refresh),
-                        "access": stamp_browser_auth(refresh.access_token, user),
-                    },
+                    interactive_login_payload(user, offer_phone_enrollment=request.data.get("offer_phone_enrollment")),
                     status=status.HTTP_200_OK,
                 )
         else:
@@ -608,8 +603,7 @@ class MFAVerifyView(APIView):
         if error:
             return mfa_failure(error, wait)
         user.refresh_from_db()
-        refresh = MyTokenObtainPairSerializer.get_token(user)
-        return Response({"refresh": str(refresh), "access": stamp_browser_auth(refresh.access_token, user)})
+        return Response(interactive_login_payload(user, offer_phone_enrollment=request.data.get("offer_phone_enrollment")))
 
 
 def mfa_failure(error, wait=None):
@@ -886,16 +880,13 @@ class GoogleLoginView(APIView):
                     status=status.HTTP_200_OK,
                 )
 
-            # Issue JWT tokens
-            refresh = MyTokenObtainPairSerializer.get_token(user)
             user_logged_in.send(
                 sender=self.__class__, user=user, metadata={"email": email}
             )
             return Response(
                 {
-                    "refresh": str(refresh),
-                    "access": stamp_browser_auth(refresh.access_token, user),
-                    "email":email,
+                    **interactive_login_payload(user, offer_phone_enrollment=request.data.get("offer_phone_enrollment")),
+                    "email": email,
                     "full_name": profile.full_name,
                 },
                 status=status.HTTP_200_OK,
@@ -926,18 +917,20 @@ class ManageUserView(APIView):
         return Response(serializer.data)
 
     @swagger_auto_schema(
-        operation_description="Update details of the currently authenticated user.",
+        operation_description="Read the current account through a legacy PATCH. Use account security to update credentials.",
         request_body=UserSerializer,
         responses={
             200: UserSerializer(),
-            400: "Bad Request",
+            400: "Credential changes require the dedicated account security or password change flow.",
             401: "Unauthorized",
         },
     )
     def patch(self, request):
-        user = request.user
-        serializer = UserSerializer(user, data=request.data, partial=True)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Expected a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+        if "email" in request.data or "password" in request.data:
+            return Response(
+                {"detail": "Update your email in Arna SSO account security, or use the change-password endpoint."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(UserSerializer(request.user).data)

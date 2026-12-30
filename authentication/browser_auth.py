@@ -18,3 +18,17 @@ def stamp_browser_auth(access, user):
     access["browser_auth_fingerprint"] = remember_fingerprint(user)
     access["browser_auth_generation"] = get_browser_generation(user.pk)
     return str(access)
+
+
+def interactive_login_payload(user, *, offer_phone_enrollment=False):
+    from .phone_policy import has_verified_phone
+    from .serializers import MyTokenObtainPairSerializer
+
+    refresh = MyTokenObtainPairSerializer.get_token(user)
+    access = refresh.access_token
+    payload = {"refresh": str(refresh), "access": stamp_browser_auth(access, user)}
+    if offer_phone_enrollment is True and not has_verified_phone(user):
+        from .phone_enrollment import phone_enrollment_response
+
+        payload.update(phone_enrollment_response(user, generation=access["browser_auth_generation"]))
+    return payload

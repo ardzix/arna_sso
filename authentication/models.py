@@ -476,3 +476,41 @@ class DeviceProofReplay(models.Model):
 
     proof_hash = models.CharField(max_length=64, primary_key=True)
     expires_at = models.DateTimeField(db_index=True)
+
+
+class PhoneEnrollment(models.Model):
+    """One restricted enrollment per user, with request limits retained across logins."""
+
+    user = models.OneToOneField(User, on_delete=models.CASCADE, primary_key=True)
+    token_hash = models.CharField(max_length=64, unique=True, null=True)
+    expires_at = models.DateTimeField()
+    fingerprint = models.CharField(max_length=64)
+    generation = models.PositiveBigIntegerField()
+    pending_phone = models.CharField(max_length=15, blank=True, default="")
+    otp_digest = models.CharField(max_length=64, blank=True, default="")
+    otp_expires_at = models.DateTimeField(null=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    last_sent_at = models.DateTimeField(null=True)
+    send_window_started_at = models.DateTimeField(null=True)
+    send_count = models.PositiveSmallIntegerField(default=0)
+
+
+class PhoneEnrollmentDeliveryBucket(models.Model):
+    """Shared delivery limit for a destination across accounts and replicas."""
+
+    phone_hash = models.CharField(max_length=64, primary_key=True)
+    window_started_at = models.DateTimeField()
+    send_count = models.PositiveSmallIntegerField(default=0)
+
+
+class AccountIdentityChange(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, primary_key=True)
+    kind = models.CharField(max_length=5)
+    destination = models.CharField(max_length=254)
+    browser_hash = models.CharField(max_length=64)
+    otp_digest = models.CharField(max_length=64)
+    expires_at = models.DateTimeField()
+    last_sent_at = models.DateTimeField()
+    window_started_at = models.DateTimeField()
+    send_count = models.PositiveSmallIntegerField(default=1)
+    attempts = models.PositiveSmallIntegerField(default=0)

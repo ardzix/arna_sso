@@ -16,6 +16,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.throttling import SimpleRateThrottle
 
 from authentication.models import SSOAppSession, SSOAuthorizationCode, SSOAllowedRedirectURI
+from authentication.redirect_policy import ACCOUNTING_APP_CLIENT_ID
 from authentication.serializers import MyTokenObtainPairSerializer
 from authentication.remember_me import browser_session_valid, revoke_browser
 from authentication.sso_views import (
@@ -23,7 +24,7 @@ from authentication.sso_views import (
     _is_redirect_allowed,
 )
 
-APP_CLIENTS = frozenset({"arna-account", "arnasite-dashboard", "arnaos", "arna-clockin"})
+APP_CLIENTS = frozenset({"arna-account", "arnasite-dashboard", "arnaos", "arna-clockin", ACCOUNTING_APP_CLIENT_ID})
 
 
 class AppSessionThrottle(SimpleRateThrottle):

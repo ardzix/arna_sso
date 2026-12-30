@@ -1,0 +1,76 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Keamanan akun | Arna SSO</title>
+    <script src="{% static 'authentication/sso_theme.js' %}"></script>
+    <link rel="stylesheet" href="{% static 'authentication/sso_browser.css' %}">
+    <style>
+        main { width: min(100%, 540px); overflow-wrap: anywhere; }
+        section { border: 1px solid var(--line); border-radius: .75rem; margin: 1rem 0; padding: 1rem; }
+        .error { border: 1px solid var(--danger); border-radius: .5rem; padding: .65rem; }
+    </style>
+</head>
+<body>
+<main>
+    <h1>Keamanan akun</h1>
+    {% if complete %}
+        <p>Perubahan tersimpan. Masuk kembali untuk menggunakan informasi akun yang baru.</p>
+    {% else %}
+        <p>Konfirmasi email atau nomor baru dengan kode verifikasi sebelum perubahan disimpan.</p>
+        {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+        {% if pending %}
+            <section>
+                <h2>Verifikasi {% if pending == 'email' %}email{% else %}nomor WhatsApp{% endif %}</h2>
+                {% if pending == 'email' %}
+                    <p>Gunakan kode yang dikirim ke email baru Anda.</p>
+                {% elif chat %}
+                    <p><a href="{{ chat }}" target="_blank" rel="noopener noreferrer">Buka WhatsApp dan kirim pesan OTP</a> dari nomor baru Anda.</p>
+                {% else %}
+                    <p>Gunakan kode dari percakapan WhatsApp yang sudah Anda mulai.</p>
+                {% endif %}
+                <form method="post">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="confirm">
+                    <label for="identity-code">Kode verifikasi</label>
+                    <input id="identity-code" name="otp" inputmode="numeric" autocomplete="one-time-code"
+                           pattern="[0-9]{6}" maxlength="6" required autofocus>
+                    <button class="primary">Simpan perubahan</button>
+                </form>
+            </section>
+        {% endif %}
+        <section>
+            <h2>Email masuk</h2>
+            <p>{{ account.email }}</p>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="request">
+                <input type="hidden" name="kind" value="email">
+                <label for="new-email">Email baru</label>
+                <input id="new-email" name="destination" type="email" autocomplete="email" maxlength="254" required>
+                <button class="primary">Kirim kode ke email</button>
+            </form>
+        </section>
+        <section>
+            <h2>Nomor WhatsApp untuk masuk</h2>
+            {% if account.phone_number %}
+                <p>{{ account.phone_number }}{% if verified_phone %} · Terverifikasi{% else %} · Belum terverifikasi{% endif %}</p>
+            {% else %}
+                <p>Belum ada nomor WhatsApp.</p>
+            {% endif %}
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="request">
+                <input type="hidden" name="kind" value="phone">
+                <label for="new-phone">Nomor WhatsApp</label>
+                <input id="new-phone" name="destination" type="tel" autocomplete="tel" maxlength="32" required>
+                <button class="primary">Minta kode WhatsApp</button>
+            </form>
+        </section>
+    {% endif %}
+    <p><a href="{{ profile_url }}">Kembali ke profil Arna Account</a></p>
+</main>
+</body>
+</html>

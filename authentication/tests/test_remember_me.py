@@ -27,7 +27,7 @@ from authentication.remember_me import (
     revoke_all_browsers, revoke_browser,
 )
 from authentication.serializers import MyTokenObtainPairSerializer
-from authentication.sso_views import _challenge_from_verifier
+from authentication.sso_views import ACCOUNT_HOME, _challenge_from_verifier
 
 
 class BrowserFixture:
@@ -114,7 +114,7 @@ class RememberBrowserTests(BrowserFixture, TestCase):
         row = RememberBrowserCredential.objects.get()
         self.assertNotEqual(row.pk, cookie.value)
         self.assertEqual(row.pk, secret_hash(cookie.value))
-        self.assertEqual(response.json(), {'redirect_url': '/login/'})
+        self.assertEqual(response.json(), {'redirect_url': ACCOUNT_HOME})
         self.assertEqual(RememberLoginProofUse.objects.count(), 1)
 
     def test_generic_bff_and_unstamped_access_tokens_cannot_bootstrap_either_mode(self):
@@ -162,7 +162,7 @@ class RememberBrowserTests(BrowserFixture, TestCase):
         old_key = self.expire_central()
         deadline = RememberBrowserFamily.objects.get().expires_at
         response = self.browser.get('/login/')
-        self.assertContains(response, self.user.email)
+        self.assertRedirects(response, ACCOUNT_HOME, fetch_redirect_response=False)
         self.assertNotEqual(response.cookies[BROWSER_COOKIE].value, old_key)
         self.assertNotEqual(response.cookies[REMEMBER_COOKIE].value, old_secret)
         self.assertEqual(response.cookies[BROWSER_COOKIE]['max-age'], '')
@@ -221,7 +221,7 @@ class RememberBrowserTests(BrowserFixture, TestCase):
         self.assertNotIn(BROWSER_COOKIE, response.cookies)
         self.assertNotIn(REMEMBER_COOKIE, response.cookies)
         self.assertIsNone(RememberBrowserFamily.objects.get().revoked_at)
-        self.assertContains(self.browser.get('/login/'), self.user.email)
+        self.assertRedirects(self.browser.get('/login/'), ACCOUNT_HOME, fetch_redirect_response=False)
 
     def test_replay_after_grace_revokes_current_and_app_sessions(self):
         self.complete()
@@ -316,7 +316,7 @@ class RememberBrowserTests(BrowserFixture, TestCase):
         another = self.make_browser()
         self.complete(browser=another)
         self.logout()
-        self.assertContains(another.get('/login/'), self.user.email)
+        self.assertRedirects(another.get('/login/'), ACCOUNT_HOME, fetch_redirect_response=False)
         self.assertEqual(RememberBrowserFamily.objects.filter(revoked_at__isnull=True).count(), 1)
 
     def test_all_devices_logout_invalidates_normal_remembered_and_unused_old_proofs(self):
@@ -364,7 +364,7 @@ class RememberBrowserTests(BrowserFixture, TestCase):
         legacy.create()
         old_browser = self.make_browser()
         old_browser.cookies[BROWSER_COOKIE] = legacy.session_key
-        self.assertContains(old_browser.get('/login/'), self.user.email)
+        self.assertRedirects(old_browser.get('/login/'), ACCOUNT_HOME, fetch_redirect_response=False)
         self.complete()
         self.logout(all_devices=True)
         self.assertContains(old_browser.get('/login/'), 'id="passwordForm"')
@@ -431,8 +431,7 @@ class RememberRestoreConcurrencyTests(BrowserFixture, TransactionTestCase):
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             results = list(executor.map(lambda _: restore(), range(2)))
-        self.assertEqual(sorted(status for status, _, _ in results), [200, 409])
-        self.assertIn((409, False, False), results)
+        self.assertEqual(sorted(results), [(302, True, True), (409, False, False)])
         self.assertEqual(RememberBrowserCredential.objects.filter(consumed_at__isnull=True).count(), 1)
         self.assertIsNone(RememberBrowserFamily.objects.get().revoked_at)
 
