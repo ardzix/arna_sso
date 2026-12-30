@@ -23,6 +23,8 @@ Satu nomor hanya bisa terhubung ke satu akun. Jika nomor sudah dipakai, masuk de
 
 Terapkan migrasi `0021_phone_enrollment` dan `0022_account_identity_change`. Uji alur email dan reverse OTP. Alur WhatsApp memakai konfigurasi yang sama dengan login reverse WhatsApp, yaitu `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_ID`, `N8N_WEBHOOK_AUTH_TOKEN`, dan `SSO_REVERSE_WHATSAPP_NUMBER`.
 
+Migrasi `0023_accounting_app_callback` mendaftarkan callback portal Accounting yang persis. Klien `arna-accounting` bertukar kode PKCE untuk sesi aplikasi di backend.
+
 ## Login pusat dan keamanan akun
 
 - `/login/` dan `/register/` menggunakan callback PKCE apabila aplikasi mengirim parameter yang valid. Setelah login atau aktivasi pendaftaran tanpa callback, tujuan bawaannya adalah `https://account.arnatech.id/`. Account memulai PKCE sendiri bila belum memiliki sesi lokal. Kelola sesi pusat melalui `/login/?session=1`.

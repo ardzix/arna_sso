@@ -1,6 +1,8 @@
 """HTTP is permitted only for explicitly registered development loopback callbacks."""
 from urllib.parse import urlsplit
 
+ACCOUNTING_APP_CLIENT_ID = "arna-accounting"
+
 
 def is_http_loopback_redirect(value):
     try:

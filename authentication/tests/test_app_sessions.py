@@ -79,6 +79,19 @@ class AppSessionTests(TestCase):
         SSOAuthorizationCode.objects.filter(code_hash=SSOAuthorizationCode.hash_code(data["code"])).update(browser_session_key="")
         self.assertEqual(self.create(data).status_code, 401)
 
+    def test_accounting_exact_callback_and_client_scoped_app_session(self):
+        callback = "https://portal.office.arnatech.id/auth/sso/callback/"
+        params = {**self.params, "client_id": "arna-accounting", "redirect_uri": callback}
+        self.assertTrue(SSOAllowedRedirectURI.objects.filter(
+            client_id="arna-accounting", redirect_uri=callback, is_active=True,
+        ).exists())
+        unregistered = "https://office.arnatech.id/auth/sso/callback/"
+        with self.settings(SSO_ALLOWED_REDIRECT_URIS=[unregistered]):
+            self.assertEqual(self.browser.get("/login/", {**params, "redirect_uri": unregistered}).status_code, 400)
+        raw = self.create(self.code(params)).json()["session"]
+        self.assertEqual(self.resolve(raw, "arna-accounting").json()["profile"]["user_id"], str(self.user.pk))
+        self.assertEqual(self.resolve(raw, "arna-account").status_code, 401)
+
     def test_local_logout_does_not_end_other_app_and_central_logout_ends_both(self):
         account = self.create().json()["session"]
         company = self.create(self.code({**self.params, "client_id": "arnaos", "redirect_uri": "https://company.arnatech.id/api/auth/callback"})).json()["session"]

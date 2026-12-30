@@ -29,7 +29,7 @@ from authentication.website_proof import WEBSITE_CLIENT_ID, website_customer_pro
 from authentication.crm_proof import CRM_CLIENT_ID, crm_dashboard_proof
 from authentication.smart_home_proof import SMART_HOME_CLIENT_ID
 from authentication.smart_home_refresh import exchange_smart_home
-from authentication.redirect_policy import is_http_loopback_redirect
+from authentication.redirect_policy import ACCOUNTING_APP_CLIENT_ID, is_http_loopback_redirect
 from authentication.remember_me import (
     REMEMBER_COOKIE, browser_session_valid, clear_browser_cookies, consume_interactive_proof,
     create_browser_session, issue_remember, restore_browser, revoke_all_browsers, revoke_browser,
@@ -70,6 +70,10 @@ class SSOTokenExchangeSerializer(serializers.Serializer):
 
 
 def _is_redirect_allowed(client_id, redirect_uri):
+    if client_id == ACCOUNTING_APP_CLIENT_ID:
+        return urlsplit(redirect_uri).scheme == "https" and SSOAllowedRedirectURI.objects.filter(
+            client_id=client_id, redirect_uri=redirect_uri, is_active=True,
+        ).exists()
     if urlsplit(redirect_uri).scheme == "http":
         # Never let the legacy global URL fallback authorize another client or
         # another port/path on a developer's machine, including when DEBUG is on.
