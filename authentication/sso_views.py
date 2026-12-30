@@ -29,8 +29,6 @@ from authentication.crm_proof import CRM_CLIENT_ID, crm_dashboard_proof
 from authentication.smart_home_proof import SMART_HOME_CLIENT_ID
 from authentication.smart_home_refresh import exchange_smart_home
 from authentication.redirect_policy import is_http_loopback_redirect
-from authentication.phone_policy import phone_verification_required
-from authentication.verified_auth import require_verified_phone
 from authentication.remember_me import (
     REMEMBER_COOKIE, browser_session_valid, clear_browser_cookies, consume_interactive_proof,
     create_browser_session, issue_remember, restore_browser, revoke_all_browsers, revoke_browser,
@@ -133,7 +131,7 @@ def _browser_fingerprint(user):
     return salted_hmac("arna.sso.browser.v1", user.get_session_auth_hash() + (user.mfa_secret or "")).hexdigest()
 
 
-def _browser_user(request, *, allow_unverified_phone=False):
+def _browser_user(request):
     store = _browser_store(request)
     if not store.session_key:
         return None
@@ -141,7 +139,7 @@ def _browser_user(request, *, allow_unverified_phone=False):
     if not user_id:
         return None
     user = User.objects.filter(pk=user_id, is_active=True).first()
-    if user and (allow_unverified_phone or not phone_verification_required(user)) and browser_session_valid(store, user):
+    if user and browser_session_valid(store, user):
         return user
     return None
 
@@ -207,7 +205,6 @@ class SSOBrowserSessionView(APIView):
                 or token.get("aud") != settings.SIMPLE_JWT.get("AUDIENCE")
                 or token.get("device_id") or token.get("tenant_ids")):
             raise PermissionDenied("A human SSO login is required.")
-        require_verified_phone(request.user)
         if not isinstance(request.data, dict):
             raise serializers.ValidationError("Expected a JSON object.")
         remembered = request.data.get("remember_me", False)
@@ -249,7 +246,7 @@ class SSOBrowserLogoutView(APIView):
         if not (type(all_devices) is bool or (type(all_devices) is str and all_devices in ("true", "false"))):
             raise serializers.ValidationError({"all": "Expected true or false."})
         if all_devices is True or all_devices == "true":
-            user = _browser_user(request, allow_unverified_phone=True)
+            user = _browser_user(request)
             if user is None:
                 raise PermissionDenied("Masuk kembali sebelum keluar dari semua perangkat.")
             revoke_all_browsers(user)
@@ -303,7 +300,6 @@ def _issue_authorization_code(user, data, browser_session_key=""):
             {"error": "Account is not active. Please verify your email/phone first."},
             status=status.HTTP_403_FORBIDDEN,
         )
-    require_verified_phone(user)
 
     redirect_uri = data["redirect_uri"]
     if is_http_loopback_redirect(redirect_uri) and data["code_challenge_method"] != "S256":
@@ -421,7 +417,6 @@ The code is single-use; an invalid verifier, reused code, or changed redirect UR
                 {"error": "Account is not active. Please verify your email/phone first."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        require_verified_phone(user)
 
         if data["client_id"] == WEBSITE_CLIENT_ID:
             if auth_code.code_challenge_method != "S256":

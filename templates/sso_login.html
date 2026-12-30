@@ -294,25 +294,33 @@
             </form>
             <form id="phoneEnrollmentForm" method="post" aria-labelledby="phoneEnrollmentTitle" hidden>
                 <h2 id="phoneEnrollmentTitle">Verifikasi nomor WhatsApp</h2>
-                <p id="phoneEnrollmentHelp" class="hint">Verifikasi nomor WhatsApp Anda untuk melanjutkan masuk.</p>
-                <label for="enrollmentPhone">Nomor WhatsApp</label>
-                <input id="enrollmentPhone" type="tel" autocomplete="tel" placeholder="08…" required aria-describedby="phoneEnrollmentHelp">
-                <div id="enrollmentCode" hidden>
-                    <div class="actions">
-                        <a id="enrollmentChat" target="_blank" rel="noopener noreferrer" aria-describedby="enrollmentChatHelp">Buka WhatsApp</a>
-                        <p id="enrollmentChatHelp" class="hint">Gunakan akun WhatsApp dengan nomor yang sama seperti di atas dan kirim pesan <strong>OTP</strong>. Masukkan kode dari balasannya di bawah.</p>
+                <p id="phoneEnrollmentHelp" class="hint">Tambahkan nomor WhatsApp ke akun Anda. Langkah ini bisa dilewati.</p>
+                <div id="enrollmentFields">
+                    <label for="enrollmentPhone">Nomor WhatsApp</label>
+                    <input id="enrollmentPhone" type="tel" autocomplete="tel" placeholder="08…" required aria-describedby="phoneEnrollmentHelp">
+                    <div id="enrollmentCode" hidden>
+                        <div class="actions">
+                            <a id="enrollmentChat" target="_blank" rel="noopener noreferrer" aria-describedby="enrollmentChatHelp">Buka WhatsApp</a>
+                            <p id="enrollmentChatHelp" class="hint">Gunakan akun WhatsApp dengan nomor yang sama seperti di atas dan kirim pesan <strong>OTP</strong>. Masukkan kode dari balasannya di bawah.</p>
+                        </div>
+                        <label for="enrollmentOtp">Kode WhatsApp</label>
+                        <input id="enrollmentOtp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
                     </div>
-                    <label for="enrollmentOtp">Kode WhatsApp</label>
-                    <input id="enrollmentOtp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+                    <button id="enrollmentSubmit" class="primary" type="submit">Lanjutkan</button>
+                    <div id="enrollmentActions" class="phone-enrollment-actions" hidden>
+                        <button id="enrollmentChangePhone" class="secondary" type="button">Ganti nomor</button>
+                        <button id="enrollmentResend" class="secondary" type="button">Minta kode baru</button>
+                    </div>
                 </div>
-                <button id="enrollmentSubmit" class="primary" type="submit">Lanjutkan</button>
-                <div id="enrollmentActions" class="phone-enrollment-actions" hidden>
-                    <button id="enrollmentChangePhone" class="secondary" type="button">Ganti nomor</button>
-                    <button id="enrollmentResend" class="secondary" type="button">Minta kode baru</button>
-                </div>
-                <button id="enrollmentCancel" class="secondary" type="button">Kembali ke pilihan login</button>
+                <button id="enrollmentSkip" class="secondary" type="button">Lewati</button>
             </form>
-            <div class="remember-choice">
+            <div id="phoneEnrollmentChoice" class="remember-choice">
+                <label for="offerPhoneEnrollment">
+                    <input id="offerPhoneEnrollment" type="checkbox" autocomplete="off">
+                    <span>Tambahkan dan verifikasi nomor WhatsApp (opsional)</span>
+                </label>
+            </div>
+            <div id="rememberChoice" class="remember-choice">
                 <label for="rememberMe">
                     <input id="rememberMe" name="remember_me" type="checkbox" aria-describedby="rememberMeHelp">
                     <span>Ingat saya di perangkat ini</span>

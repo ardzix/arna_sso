@@ -11,7 +11,7 @@ from rest_framework.authentication import BaseAuthentication, get_authorization_
 from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from authentication.verified_auth import PhoneVerifiedJWTAuthentication
+from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.tokens import AccessToken
 
 from audit_logging.models import AuditLog
@@ -134,7 +134,7 @@ class ResourceSubjectAuthentication(BaseAuthentication):
         # resource token issued below always has explicit issuer and audience.
         if header[0].lower() == b'bearer':
             try:
-                result = PhoneVerifiedJWTAuthentication().authenticate(request)
+                result = JWTAuthentication().authenticate(request)
                 if result:
                     if result[1].get('principal_type', 'user') != 'user':
                         raise PermissionDenied('A human or device subject token is required.')

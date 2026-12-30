@@ -4,8 +4,7 @@
     const config = JSON.parse(el("sso-login-config").textContent);
     let mfa = null;
     let otp = null;
-    let phoneEnrollmentToken = null;
-    let enrollmentPhone = null;
+    let phoneEnrollment = null;
     let busy = false;
 
     function status(message, error = false) {
@@ -51,9 +50,9 @@
             await work();
         } catch (error) {
             if (error.code === "invalid_session" && mfa) resetMfa();
-            if (error.code === "phone_enrollment_expired" && phoneEnrollmentToken) {
-                closePhoneEnrollment();
-                status("Sesi verifikasi berakhir. Silakan masuk kembali.", true);
+            if (error.code === "phone_enrollment_expired" && phoneEnrollment) {
+                retirePhoneEnrollment();
+                status("Sesi verifikasi berakhir. Pilih Lewati untuk melanjutkan masuk.", true);
                 return;
             }
             status(error.name === "AbortError" ? "Koneksi terlalu lama. Coba lagi." : error.message, true);
@@ -71,7 +70,7 @@
     }
 
     function resetPhoneEnrollmentCode() {
-        enrollmentPhone = null;
+        phoneEnrollment.phone = null;
         el("enrollmentPhone").disabled = false;
         el("enrollmentCode").hidden = true;
         el("enrollmentChat").removeAttribute("href");
@@ -81,24 +80,42 @@
         el("enrollmentSubmit").textContent = "Lanjutkan";
     }
 
-    function closePhoneEnrollment() {
-        phoneEnrollmentToken = null;
+    function retirePhoneEnrollment() {
+        phoneEnrollment.token = null;
         resetPhoneEnrollmentCode();
         el("enrollmentPhone").value = "";
-        el("phoneEnrollmentForm").hidden = true;
-        el("methods").hidden = false;
-        const field = el("passwordForm").hidden ? "phone" : "email";
-        el(field).focus();
+        el("enrollmentFields").hidden = true;
     }
 
     function openPhoneEnrollment(token) {
-        if (typeof token !== "string" || !token) throw new Error("SSO tidak mengembalikan sesi verifikasi yang valid.");
         resetMfa();
+        phoneEnrollment = {token, phone: null};
         resetPhoneEnrollmentCode();
-        phoneEnrollmentToken = token;
         el("methods").hidden = true;
+        el("phoneEnrollmentChoice").hidden = true;
+        el("rememberChoice").hidden = true;
+        el("enrollmentFields").hidden = false;
         el("phoneEnrollmentForm").hidden = false;
         el("enrollmentPhone").focus();
+    }
+
+    function continueAfterPhoneEnrollment() {
+        retirePhoneEnrollment();
+        phoneEnrollment = null;
+        const query = new URLSearchParams(config.pkce || {}).toString();
+        window.location.assign(query ? "/login/?" + query : "/login/");
+    }
+
+    function withPhoneEnrollmentOffer(body) {
+        return el("offerPhoneEnrollment").checked ? {...body, offer_phone_enrollment: true} : body;
+    }
+
+    async function createBrowserSession(access, pkce) {
+        const session = await request("/login/session/", {
+            ...pkce, remember_me: el("rememberMe").checked === true,
+        }, access);
+        if (typeof session.redirect_url !== "string") throw new Error("SSO tidak mengembalikan tujuan masuk.");
+        return session.redirect_url;
     }
 
     async function finish(data) {
@@ -110,16 +127,14 @@
             status("Masukkan kode dari aplikasi authenticator.");
             return;
         }
-        if (data.phone_verification_required === true) {
+        if (typeof data.access !== "string" || !data.access) throw new Error("SSO tidak mengembalikan sesi yang valid.");
+        if (el("offerPhoneEnrollment").checked && typeof data.phone_enrollment_token === "string" && data.phone_enrollment_token) {
+            // Establish the central session first so enrollment can outlast the short-lived login proof.
+            await createBrowserSession(data.access, {});
             openPhoneEnrollment(data.phone_enrollment_token);
             return;
         }
-        if (typeof data.access !== "string" || !data.access) throw new Error("SSO tidak mengembalikan sesi yang valid.");
-        const session = await request("/login/session/", {
-            ...(config.pkce || {}), remember_me: el("rememberMe").checked === true,
-        }, data.access);
-        if (typeof session.redirect_url !== "string") throw new Error("SSO tidak mengembalikan tujuan masuk.");
-        window.location.assign(session.redirect_url);
+        window.location.assign(await createBrowserSession(data.access, config.pkce || {}));
     }
 
     function selectMethod(wa) {
@@ -136,7 +151,9 @@
     el("passwordForm").onsubmit = (event) => {
         event.preventDefault();
         run(async () => {
-            const data = await request("/api/auth/login/", {email: el("email").value.trim(), password: el("password").value});
+            const data = await request("/api/auth/login/", withPhoneEnrollmentOffer({
+                email: el("email").value.trim(), password: el("password").value,
+            }));
             el("password").value = "";
             await finish(data);
         });
@@ -144,13 +161,15 @@
     el("mfaForm").onsubmit = (event) => {
         event.preventDefault();
         if (!mfa) return;
-        run(async () => finish(await request("/api/auth/mfa/verify/", {token: mfa, mfa_token: el("mfaToken").value})));
+        run(async () => finish(await request("/api/auth/mfa/verify/", withPhoneEnrollmentOffer({
+            token: mfa, mfa_token: el("mfaToken").value,
+        }))));
     };
     el("cancelMfa").onclick = () => { resetMfa(); status(""); };
 
     async function prepareEnrollmentCode(phone) {
         const data = await request("/api/auth/phone-enrollment/request/", {
-            phone_enrollment_token: phoneEnrollmentToken, phone_number: phone,
+            phone_enrollment_token: phoneEnrollment.token, phone_number: phone,
         });
         const chatUrl = data.whatsapp_url;
         if (data.method !== "reverse" || typeof chatUrl !== "string" || !/^https:\/\/wa\.me\/[0-9]{8,15}\?text=OTP$/.test(chatUrl)) {
@@ -158,7 +177,7 @@
             el("enrollmentPhone").focus();
             throw new Error("Tautan WhatsApp untuk verifikasi tidak tersedia. Coba lagi.");
         }
-        enrollmentPhone = phone;
+        phoneEnrollment.phone = phone;
         el("enrollmentPhone").disabled = true;
         el("enrollmentChat").href = chatUrl;
         el("enrollmentCode").hidden = false;
@@ -175,15 +194,13 @@
 
     el("phoneEnrollmentForm").onsubmit = (event) => {
         event.preventDefault();
-        if (!phoneEnrollmentToken) return;
+        if (!phoneEnrollment?.token) return;
         run(async () => {
-            if (enrollmentPhone) {
-                const data = await request("/api/auth/phone-enrollment/verify/", {
-                    phone_enrollment_token: phoneEnrollmentToken, otp: el("enrollmentOtp").value.trim(),
+            if (phoneEnrollment.phone) {
+                await request("/api/auth/phone-enrollment/verify/", {
+                    phone_enrollment_token: phoneEnrollment.token, otp: el("enrollmentOtp").value.trim(),
                 });
-                if (typeof data.access !== "string" || !data.access) throw new Error("SSO tidak mengembalikan sesi yang valid.");
-                closePhoneEnrollment();
-                await finish(data);
+                continueAfterPhoneEnrollment();
                 return;
             }
             const phone = el("enrollmentPhone").value.replace(/[\s().-]/g, "");
@@ -192,14 +209,16 @@
         });
     };
     el("enrollmentResend").onclick = () => {
-        if (phoneEnrollmentToken && enrollmentPhone) run(() => prepareEnrollmentCode(enrollmentPhone));
+        if (phoneEnrollment?.token && phoneEnrollment.phone) run(() => prepareEnrollmentCode(phoneEnrollment.phone));
     };
     el("enrollmentChangePhone").onclick = () => {
         resetPhoneEnrollmentCode();
         el("enrollmentPhone").focus();
         status("");
     };
-    el("enrollmentCancel").onclick = () => { closePhoneEnrollment(); status(""); };
+    el("enrollmentSkip").onclick = () => {
+        if (phoneEnrollment && !busy) continueAfterPhoneEnrollment();
+    };
 
     function resetOtp() {
         otp = null;
@@ -259,12 +278,12 @@
         }});
         if (!credential) throw new Error("Login passkey dibatalkan.");
         const response = credential.response;
-        await finish(await request("/api/auth/passkeys/login/complete/", {
+        await finish(await request("/api/auth/passkeys/login/complete/", withPhoneEnrollmentOffer({
             id: credential.id, rawId: encodeBuffer(credential.rawId), type: credential.type,
             response: {authenticatorData: encodeBuffer(response.authenticatorData),
                 clientDataJSON: encodeBuffer(response.clientDataJSON), signature: encodeBuffer(response.signature),
                 userHandle: response.userHandle ? encodeBuffer(response.userHandle) : null},
-        }));
+        })));
     });
 
     const google = el("googleButton");
@@ -278,8 +297,8 @@
                 window.google.accounts.id.initialize({
                     client_id: config.googleClientId,
                     callback: ({credential}) => run(async () => {
-                        if (mfa || phoneEnrollmentToken) return;
-                        await finish(await request("/api/auth/google-login/", {token: credential}));
+                        if (mfa || !el("phoneEnrollmentForm").hidden) return;
+                        await finish(await request("/api/auth/google-login/", withPhoneEnrollmentOffer({token: credential})));
                     }),
                 });
                 const systemTheme = window.matchMedia?.("(prefers-color-scheme: dark)");

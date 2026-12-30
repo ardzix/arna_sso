@@ -1,23 +1,14 @@
-from datetime import timedelta
-
-from django.conf import settings
-from django.db import IntegrityError, transaction
-from django.utils.timezone import now
-from django_q.tasks import async_task
-from drf_yasg import openapi
-from drf_yasg.utils import swagger_auto_schema
+from authentication.browser_auth import stamp_browser_auth
+from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken
+from django.utils.timezone import now
+from datetime import timedelta
+from django_q.tasks import async_task
 
-from authentication.browser_auth import stamp_browser_auth
-from authentication.libs.utils import generate_otp, send_otp_to_n8n, send_otp_whatsapp
-from authentication.models import TrustedRegistration, User
-from authentication.otp_purpose import (
-    OTP_FIELDS, WA_LINK, WA_LOGIN, WA_REGISTER, clear_otp,
-    matches_otp, otp_pending, set_otp,
-)
-from authentication.phone_policy import canonical_phone_number
+from authentication.models import User
 from authentication.serializers import (
     WASendLinkOTPSerializer,
     WAVerifyLinkSerializer,
@@ -31,107 +22,15 @@ from authentication.serializers import (
     PreAuthTokenSerializer,
     MyTokenObtainPairSerializer,
 )
+from authentication.libs.utils import (
+    normalize_phone_number,
+    send_otp_whatsapp,
+    send_otp_to_n8n,
+    generate_otp,
+)
 
-def _strict_phone_policy():
-    return getattr(settings, "SSO_REQUIRE_VERIFIED_PHONE", False)
-
-
-def _queue_otp(sender, phone, otp):
-    transaction.on_commit(lambda: async_task(sender, phone, otp))
-
-
-def _registration_email(phone, supplied_email):
-    if supplied_email and not _strict_phone_policy():
-        return supplied_email
-    return f"wa_{phone}@arnatech.local"
-
-
-def _trusted_phone_signup(user):
-    return TrustedRegistration.objects.filter(user=user, user_created=True).exists()
-
-
-def _eligible_for_wa_login(user):
-    if not _strict_phone_policy() or user.is_active:
-        return True
-    return (
-        not user.phone_verified and not user.has_usable_password()
-        and (user.email.endswith("@arnatech.local") or _trusted_phone_signup(user))
-    )
-
-
-def _issue_link_otp(user_id, phone, sender, *, reverse=False):
-    with transaction.atomic():
-        user = User.objects.select_for_update().get(pk=user_id)
-        if not user.is_active:
-            return Response({"error": "Account is not active"}, status=403)
-        if user.last_otp_sent and now() - user.last_otp_sent < timedelta(minutes=5):
-            wait = 5 - (now() - user.last_otp_sent).seconds // 60
-            return Response({"error": f"Please wait {wait} minutes before resending OTP."}, status=429)
-        if User.objects.filter(phone_number=phone).exclude(pk=user_id).exists():
-            return Response({"error": "Phone number already linked to another account"}, status=400)
-        otp = generate_otp()
-        set_otp(user, otp, purpose=WA_LINK, recipient=phone)
-        user.save(update_fields=[*OTP_FIELDS, "last_otp_sent"])
-        _queue_otp(sender, phone, otp)
-    if reverse:
-        return Response({
-            "message": "OTP data sent to n8n. Please initiate chat via WhatsApp link.",
-            "phone": phone,
-            "method": "reverse",
-        })
-    return Response({"message": "OTP sent to WhatsApp", "phone": phone})
-
-
-def _start_wa_registration(phone, supplied_email, sender, *, reverse=False):
-    email = _registration_email(phone, supplied_email)
-    try:
-        with transaction.atomic():
-            pending = User.objects.select_for_update().filter(phone_number=phone).first()
-            if pending is not None:
-                if (not _strict_phone_policy() or pending.is_active or pending.phone_verified
-                        or pending.has_usable_password() or pending.otp_purpose != WA_REGISTER):
-                    return Response({"error": "Phone number already registered"}, status=400)
-                if pending.last_otp_sent and now() - pending.last_otp_sent < timedelta(minutes=5):
-                    return Response({"error": "Please wait before requesting a new OTP."}, status=429)
-                user = pending
-            else:
-                if User.objects.filter(email=email).exists():
-                    return Response({"error": "Email already registered"}, status=400)
-                user = User.objects.create_user(
-                    email=email, password=None, phone_number=phone, is_active=False,
-                )
-            otp = generate_otp()
-            set_otp(user, otp, purpose=WA_REGISTER, recipient=phone)
-            user.save(update_fields=[*OTP_FIELDS, "last_otp_sent"])
-            _queue_otp(sender, phone, otp)
-    except IntegrityError:
-        return Response({"error": "Phone number or email already registered"}, status=400)
-    if reverse:
-        return Response({
-            "message": "OTP data sent to n8n. Please initiate chat via WhatsApp link.",
-            "phone": phone,
-            "method": "reverse",
-        })
-    return Response({"message": "OTP sent to WhatsApp", "phone": phone})
-
-
-def _wa_authenticated_response(user, *, registered=False):
-    if user.mfa_secret:
-        return Response({
-            "mfa_required": True,
-            "message": "MFA is required. Please provide your MFA token.",
-            "token": PreAuthTokenSerializer.get_token(user),
-            "email": user.email,
-        })
-    refresh = MyTokenObtainPairSerializer.get_token(user)
-    access = refresh.access_token
-    if registered:
-        return Response({
-            "message": "Account activated successfully",
-            "refresh": str(refresh),
-            "access": str(access),
-        })
-    return Response({"refresh": str(refresh), "access": stamp_browser_auth(access, user)})
+from drf_yasg.utils import swagger_auto_schema
+from drf_yasg import openapi
 
 
 class WASendLinkOTPView(APIView):
@@ -153,10 +52,49 @@ class WASendLinkOTPView(APIView):
     def post(self, request):
         serializer = WASendLinkOTPSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        phone = canonical_phone_number(serializer.validated_data["phone"])
+        
+        phone_raw = serializer.validated_data['phone']
+        phone = normalize_phone_number(phone_raw)
+        
         if not phone:
-            return Response({"error": "Invalid phone number format"}, status=400)
-        return _issue_link_otp(request.user.pk, phone, send_otp_whatsapp)
+            return Response(
+                {"error": "Invalid phone number format"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        user = request.user
+        
+        # Check cooldown
+        if user.last_otp_sent and now() - user.last_otp_sent < timedelta(minutes=5):
+            time_remaining = 5 - (now() - user.last_otp_sent).seconds // 60
+            return Response(
+                {"error": f"Please wait {time_remaining} minutes before resending OTP."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        
+        # Check if phone already used by another user
+        existing_user = User.objects.filter(phone_number=phone).exclude(id=user.id).first()
+        if existing_user:
+            return Response(
+                {"error": "Phone number already linked to another account"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Generate and send OTP
+        otp = generate_otp()
+        user.otp = otp
+        user.otp_expiration = now() + timedelta(minutes=10)
+        user.last_otp_sent = now()
+        user.pending_phone = phone
+        user.save()
+        
+        # Send OTP via WhatsApp asynchronously
+        async_task(send_otp_whatsapp, phone, otp)
+        
+        return Response(
+            {"message": "OTP sent to WhatsApp", "phone": phone},
+            status=status.HTTP_200_OK
+        )
 
 
 class WAVerifyLinkView(APIView):
@@ -176,24 +114,33 @@ class WAVerifyLinkView(APIView):
     def post(self, request):
         serializer = WAVerifyLinkSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        otp = serializer.validated_data["otp"]
-        try:
-            with transaction.atomic():
-                user = User.objects.select_for_update().get(pk=request.user.pk)
-                if not user.is_active:
-                    return Response({"error": "Account is not active"}, status=403)
-                phone = canonical_phone_number(user.pending_phone)
-                if not phone:
-                    return Response({"error": "No pending phone number to verify"}, status=400)
-                if not matches_otp(user, otp, purpose=WA_LINK, recipient=phone):
-                    return Response({"error": "Invalid or expired OTP"}, status=400)
-                user.phone_number = phone
-                user.phone_verified = True
-                clear_otp(user)
-                user.save(update_fields=[*OTP_FIELDS, "phone_number", "phone_verified"])
-        except IntegrityError:
-            return Response({"error": "Phone number already linked to another account"}, status=400)
-        return Response({"message": "Phone number linked successfully", "phone": phone})
+        
+        otp = serializer.validated_data['otp']
+        user = request.user
+        
+        if not user.pending_phone:
+            return Response(
+                {"error": "No pending phone number to verify"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        if user.otp == otp and user.otp_expiration and user.otp_expiration > now():
+            user.phone_number = user.pending_phone
+            user.phone_verified = True
+            user.pending_phone = None
+            user.otp = None
+            user.otp_expiration = None
+            user.save()
+            
+            return Response(
+                {"message": "Phone number linked successfully", "phone": user.phone_number},
+                status=status.HTTP_200_OK
+            )
+        
+        return Response(
+            {"error": "Invalid or expired OTP"},
+            status=status.HTTP_400_BAD_REQUEST
+        )
 
 
 class WARegisterRequestView(APIView):
@@ -213,10 +160,56 @@ class WARegisterRequestView(APIView):
     def post(self, request):
         serializer = WARegisterRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        phone = canonical_phone_number(serializer.validated_data["phone"])
+        
+        phone_raw = serializer.validated_data['phone']
+        email = serializer.validated_data.get('email', '').strip()
+        
+        phone = normalize_phone_number(phone_raw)
+        
         if not phone:
-            return Response({"error": "Invalid phone number format"}, status=400)
-        return _start_wa_registration(phone, serializer.validated_data.get("email", "").strip(), send_otp_whatsapp)
+            return Response(
+                {"error": "Invalid phone number format"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Check if phone already exists
+        if User.objects.filter(phone_number=phone).exists():
+            return Response(
+                {"error": "Phone number already registered"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Determine email: use provided or placeholder
+        if not email:
+            email = f"wa_{phone}@arnatech.local"
+        
+        # Check if email already exists
+        if User.objects.filter(email=email).exists():
+            return Response(
+                {"error": "Email already registered"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Create user (inactive)
+        user = User.objects.create_user(email=email, password=None)
+        user.is_active = False
+        user.phone_number = phone
+        user.phone_verified = False
+        
+        # Generate OTP
+        otp = generate_otp()
+        user.otp = otp
+        user.otp_expiration = now() + timedelta(minutes=10)
+        user.last_otp_sent = now()
+        user.save()
+        
+        # Send OTP via WhatsApp asynchronously
+        async_task(send_otp_whatsapp, phone, otp)
+        
+        return Response(
+            {"message": "OTP sent to WhatsApp", "phone": phone},
+            status=status.HTTP_200_OK
+        )
 
 
 class WARegisterVerifyView(APIView):
@@ -246,32 +239,49 @@ class WARegisterVerifyView(APIView):
     def post(self, request):
         serializer = WARegisterVerifySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        phone = canonical_phone_number(serializer.validated_data["phone"])
+        
+        phone_raw = serializer.validated_data['phone']
+        otp = serializer.validated_data['otp']
+        
+        phone = normalize_phone_number(phone_raw)
+        
         if not phone:
-            return Response({"error": "Invalid phone number format"}, status=400)
-        otp = serializer.validated_data["otp"]
+            return Response(
+                {"error": "Invalid phone number format"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
         try:
-            with transaction.atomic():
-                user = User.objects.select_for_update().filter(phone_number=phone).first()
-                if user is None:
-                    return Response({"error": "User not found"}, status=404)
-                strict = _strict_phone_policy()
-                if (strict and (user.is_active or user.phone_verified or user.has_usable_password())
-                        or not matches_otp(user, otp, purpose=WA_REGISTER, recipient=phone)):
-                    return Response({"error": "Invalid or expired OTP"}, status=400)
-                # An OTP sent to WhatsApp proves the phone. A pending legacy
-                # signup must not also attach an unverified email to it.
-                if strict and not user.email.endswith("@arnatech.local") and not _trusted_phone_signup(user):
-                    user.email = _registration_email(phone, "")
-                    if User.objects.filter(email=user.email).exclude(pk=user.pk).exists():
-                        user.email = f"wa_{phone}_{user.pk.hex}@arnatech.local"
-                user.is_active = True
-                user.phone_verified = True
-                clear_otp(user)
-                user.save(update_fields=[*OTP_FIELDS, "email", "is_active", "phone_verified"])
-                return _wa_authenticated_response(user, registered=True)
-        except IntegrityError:
-            return Response({"error": "Could not finish WhatsApp signup. Please try again."}, status=409)
+            user = User.objects.get(phone_number=phone)
+        except User.DoesNotExist:
+            return Response(
+                {"error": "User not found"},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        if user.otp == otp and user.otp_expiration and user.otp_expiration > now():
+            user.is_active = True
+            user.phone_verified = True
+            user.otp = None
+            user.otp_expiration = None
+            user.save()
+            
+            # Issue JWT tokens
+            refresh = MyTokenObtainPairSerializer.get_token(user)
+            
+            return Response(
+                {
+                    "message": "Account activated successfully",
+                    "refresh": str(refresh),
+                    "access": str(refresh.access_token),
+                },
+                status=status.HTTP_200_OK
+            )
+        
+        return Response(
+            {"error": "Invalid or expired OTP"},
+            status=status.HTTP_400_BAD_REQUEST
+        )
 
 
 class WASendOTPView(APIView):
@@ -290,20 +300,43 @@ class WASendOTPView(APIView):
     def post(self, request):
         serializer = WASendOTPSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        phone = canonical_phone_number(serializer.validated_data["phone"])
-        generic = {"message": "If the phone number is registered, OTP has been sent."}
+        
+        phone_raw = serializer.validated_data['phone']
+        phone = normalize_phone_number(phone_raw)
+        
         if not phone:
-            return Response(generic)
-        with transaction.atomic():
-            user = User.objects.select_for_update().filter(phone_number=phone, phone_verified=True).first()
-            if (user is None or (_strict_phone_policy() and not user.is_active)
-                    or (user.last_otp_sent and now() - user.last_otp_sent < timedelta(minutes=5))):
-                return Response(generic)
+            # Generic response for security
+            return Response(
+                {"message": "If the phone number is registered, OTP has been sent."},
+                status=status.HTTP_200_OK
+            )
+        
+        try:
+            user = User.objects.get(phone_number=phone, phone_verified=True)
+            
+            # Check cooldown
+            if user.last_otp_sent and now() - user.last_otp_sent < timedelta(minutes=5):
+                return Response(
+                    {"message": "If the phone number is registered, OTP has been sent."},
+                    status=status.HTTP_200_OK
+                )
+            
+            # Generate and send OTP
             otp = generate_otp()
-            set_otp(user, otp, purpose=WA_LOGIN, recipient=phone)
-            user.save(update_fields=[*OTP_FIELDS, "last_otp_sent"])
-            _queue_otp(send_otp_whatsapp, phone, otp)
-        return Response(generic)
+            user.otp = otp
+            user.otp_expiration = now() + timedelta(minutes=10)
+            user.last_otp_sent = now()
+            user.save()
+            
+            # Send OTP via WhatsApp asynchronously
+            async_task(send_otp_whatsapp, phone, otp)
+        except User.DoesNotExist:
+            pass  # Don't reveal if phone exists
+        
+        return Response(
+            {"message": "If the phone number is registered, OTP has been sent."},
+            status=status.HTTP_200_OK
+        )
 
 
 class WAVerifyOTPView(APIView):
@@ -335,21 +368,63 @@ class WAVerifyOTPView(APIView):
     def post(self, request):
         serializer = WAVerifyOTPSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        phone = canonical_phone_number(serializer.validated_data["phone"])
+        
+        phone_raw = serializer.validated_data['phone']
+        otp = serializer.validated_data['otp']
+        
+        phone = normalize_phone_number(phone_raw)
+        
         if not phone:
-            return Response({"error": "Invalid phone number format"}, status=400)
-        otp = serializer.validated_data["otp"]
-        with transaction.atomic():
-            user = User.objects.select_for_update().filter(phone_number=phone).first()
-            if user is None or not _eligible_for_wa_login(user):
-                return Response({"error": "Invalid credentials"}, status=400)
-            if not matches_otp(user, otp, purpose=WA_LOGIN, recipient=phone):
-                return Response({"error": "Invalid or expired OTP"}, status=400)
+            return Response(
+                {"error": "Invalid phone number format"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        try:
+            user = User.objects.get(phone_number=phone)
+        except User.DoesNotExist:
+            return Response(
+                {"error": "Invalid credentials"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        if user.otp == otp and user.otp_expiration and user.otp_expiration > now():
+            # Clear OTP
+            user.otp = None
+            user.otp_expiration = None
+            # Activate user and verify phone (OTP verification means phone is valid)
             user.is_active = True
             user.phone_verified = True
-            clear_otp(user)
-            user.save(update_fields=[*OTP_FIELDS, "is_active", "phone_verified"])
-            return _wa_authenticated_response(user)
+            user.save()
+            
+            # Check if MFA is enabled
+            if user.mfa_secret:
+                pre_auth_token = PreAuthTokenSerializer.get_token(user)
+                return Response(
+                    {
+                        "mfa_required": True,
+                        "message": "MFA is required. Please provide your MFA token.",
+                        "token": pre_auth_token,
+                        "email": user.email,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            # Issue JWT tokens
+            refresh = MyTokenObtainPairSerializer.get_token(user)
+            
+            return Response(
+                {
+                    "refresh": str(refresh),
+                    "access": stamp_browser_auth(refresh.access_token, user),
+                },
+                status=status.HTTP_200_OK
+            )
+        
+        return Response(
+            {"error": "Invalid or expired OTP"},
+            status=status.HTTP_400_BAD_REQUEST
+        )
 
 
 # ============================================================================
@@ -376,10 +451,53 @@ class WAReverseSendLinkOTPView(APIView):
     def post(self, request):
         serializer = WAReverseSendLinkOTPSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        phone = canonical_phone_number(serializer.validated_data["phone"])
+        
+        phone_raw = serializer.validated_data['phone']
+        phone = normalize_phone_number(phone_raw)
+        
         if not phone:
-            return Response({"error": "Invalid phone number format"}, status=400)
-        return _issue_link_otp(request.user.pk, phone, send_otp_to_n8n, reverse=True)
+            return Response(
+                {"error": "Invalid phone number format"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        user = request.user
+        
+        # Check cooldown
+        if user.last_otp_sent and now() - user.last_otp_sent < timedelta(minutes=5):
+            time_remaining = 5 - (now() - user.last_otp_sent).seconds // 60
+            return Response(
+                {"error": f"Please wait {time_remaining} minutes before resending OTP."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        
+        # Check if phone already used by another user
+        existing_user = User.objects.filter(phone_number=phone).exclude(id=user.id).first()
+        if existing_user:
+            return Response(
+                {"error": "Phone number already linked to another account"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Generate and send OTP
+        otp = generate_otp()
+        user.otp = otp
+        user.otp_expiration = now() + timedelta(minutes=10)
+        user.last_otp_sent = now()
+        user.pending_phone = phone
+        user.save()
+        
+        # Send OTP data to n8n webhook (reverse method - user must initiate chat)
+        async_task(send_otp_to_n8n, phone, otp)
+        
+        return Response(
+            {
+                "message": "OTP data sent to n8n. Please initiate chat via WhatsApp link.",
+                "phone": phone,
+                "method": "reverse"
+            },
+            status=status.HTTP_200_OK
+        )
 
 
 class WAReverseRegisterRequestView(APIView):
@@ -401,11 +519,59 @@ class WAReverseRegisterRequestView(APIView):
     def post(self, request):
         serializer = WAReverseRegisterRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        phone = canonical_phone_number(serializer.validated_data["phone"])
+        
+        phone_raw = serializer.validated_data['phone']
+        email = serializer.validated_data.get('email', '').strip()
+        
+        phone = normalize_phone_number(phone_raw)
+        
         if not phone:
-            return Response({"error": "Invalid phone number format"}, status=400)
-        return _start_wa_registration(
-            phone, serializer.validated_data.get("email", "").strip(), send_otp_to_n8n, reverse=True,
+            return Response(
+                {"error": "Invalid phone number format"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Check if phone already exists
+        if User.objects.filter(phone_number=phone).exists():
+            return Response(
+                {"error": "Phone number already registered"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Determine email: use provided or placeholder
+        if not email:
+            email = f"wa_{phone}@arnatech.local"
+        
+        # Check if email already exists
+        if User.objects.filter(email=email).exists():
+            return Response(
+                {"error": "Email already registered"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Create user (inactive)
+        user = User.objects.create_user(email=email, password=None)
+        user.is_active = False
+        user.phone_number = phone
+        user.phone_verified = False
+        
+        # Generate OTP
+        otp = generate_otp()
+        user.otp = otp
+        user.otp_expiration = now() + timedelta(minutes=10)
+        user.last_otp_sent = now()
+        user.save()
+        
+        # Send OTP data to n8n webhook (reverse method - user must initiate chat)
+        async_task(send_otp_to_n8n, phone, otp)
+        
+        return Response(
+            {
+                "message": "OTP data sent to n8n. Please initiate chat via WhatsApp link.",
+                "phone": phone,
+                "method": "reverse"
+            },
+            status=status.HTTP_200_OK
         )
 
 
@@ -430,46 +596,86 @@ class WAReverseSendOTPView(APIView):
     def post(self, request):
         serializer = WAReverseSendOTPSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        phone = canonical_phone_number(serializer.validated_data["phone"])
+        
+        phone_raw = serializer.validated_data['phone']
+        phone = normalize_phone_number(phone_raw)
+        email = serializer.validated_data.get('email', '').strip()
+        
         if not phone:
-            return Response({"error": "Invalid phone number format"}, status=400)
-        supplied_email = serializer.validated_data.get("email", "").strip()
-        try:
-            with transaction.atomic():
-                user = User.objects.select_for_update().filter(phone_number=phone).first()
-                if not user:
-                    email = _registration_email(phone, supplied_email)
-                    if User.objects.filter(email=email).exists():
-                        email = f"wa_{phone}_{now().timestamp()}@arnatech.local"
-                    user = User.objects.create_user(
-                        email=email, password=None, phone_number=phone, is_active=False,
-                    )
-                elif not _eligible_for_wa_login(user):
-                    return Response({"error": "Invalid credentials"}, status=400)
-                elif (not _strict_phone_policy() and supplied_email and user.email.endswith("@arnatech.local")
-                      and not User.objects.filter(email=supplied_email).exclude(pk=user.pk).exists()):
-                    user.email = supplied_email
-                    user.save(update_fields=["email"])
-                recent = user.last_otp_sent and now() - user.last_otp_sent < timedelta(minutes=5)
-                resent = bool(recent and otp_pending(user, purpose=WA_LOGIN, recipient=phone, allow_legacy=False))
-                if resent:
-                    otp = user.otp
-                elif recent and user.otp:
-                    return Response({"error": "Please wait before requesting a new OTP."}, status=429)
-                else:
-                    otp = generate_otp()
-                    set_otp(user, otp, purpose=WA_LOGIN, recipient=phone)
-                    user.save(update_fields=[*OTP_FIELDS, "last_otp_sent"])
-        except IntegrityError:
-            return Response({"error": "Could not start WhatsApp sign-in. Please try again."}, status=409)
-
-        # The reverse workflow sends only after the transaction commits.
+            return Response(
+                {"error": "Invalid phone number format"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Try to get user by phone number (regardless of phone_verified status)
+        user = User.objects.filter(phone_number=phone).first()
+        
+        # If user doesn't exist, auto-register
+        if not user:
+            # Generate placeholder email
+            email = email or f"wa_{phone}@arnatech.local"
+            
+            # Check if email already exists (edge case)
+            if User.objects.filter(email=email).exists():
+                # If email exists, try with phone in email
+                email = f"wa_{phone}_{now().timestamp()}@arnatech.local"
+            
+            # Create new user (inactive, phone_verified=False)
+            user = User.objects.create_user(email=email, password=None)
+            user.is_active = False
+            user.phone_number = phone
+            user.phone_verified = False
+        elif email and user.email.endswith("@arnatech.local") and not User.objects.filter(email=email).exclude(id=user.id).exists():
+            user.email = email
+            user.save(update_fields=["email"])
+        
+        # Only reuse a cooldown OTP while it still exists and is valid. A
+        # successful verification clears user.otp, so returning success here
+        # would make n8n resend a stale OTP that SSO can no longer verify.
+        if (
+            user.last_otp_sent
+            and now() - user.last_otp_sent < timedelta(minutes=5)
+            and user.otp
+            and user.otp_expiration
+            and user.otp_expiration > now()
+        ):
+            try:
+                send_otp_to_n8n(phone, user.otp)
+            except Exception:
+                return Response(
+                    {"error": "Unable to prepare WhatsApp OTP verification. Please try again."},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+            return Response(
+                {
+                    "message": "Existing OTP data has been sent to n8n. Please wait before requesting a new OTP.",
+                    "phone": phone,
+                    "method": "reverse",
+                },
+                status=status.HTTP_200_OK
+            )
+        
+        # Generate and send OTP (regardless of phone_verified status)
+        otp = generate_otp()
+        user.otp = otp
+        user.otp_expiration = now() + timedelta(minutes=10)
+        user.last_otp_sent = now()
+        user.save()
+        
+        # Only report success after n8n acknowledges the workflow.
         try:
             send_otp_to_n8n(phone, otp)
         except Exception:
-            return Response({"error": "Unable to prepare WhatsApp OTP verification. Please try again."}, status=502)
-        message = (
-            "Existing OTP data has been sent to n8n. Please wait before requesting a new OTP."
-            if resent else "OTP data has been sent to n8n. Please initiate chat via WhatsApp link."
+            return Response(
+                {"error": "Unable to prepare WhatsApp OTP verification. Please try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        
+        return Response(
+            {
+                "message": "OTP data has been sent to n8n. Please initiate chat via WhatsApp link.",
+                "phone": phone,
+                "method": "reverse",
+            },
+            status=status.HTTP_200_OK
         )
-        return Response({"message": message, "phone": phone, "method": "reverse"})

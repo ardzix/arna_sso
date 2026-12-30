@@ -22,7 +22,7 @@ from rest_framework.views import APIView
 from .browser_auth import remember_fingerprint, stamp_browser_auth
 from .libs.utils import generate_otp, send_otp_to_n8n
 from .models import PhoneEnrollment, PhoneEnrollmentDeliveryBucket, User, UserBrowserSecurityState
-from .phone_policy import canonical_phone_number, phone_verification_required
+from .phone_policy import canonical_phone_number, has_verified_phone
 from .remember_me import _locked_security_state, secret_hash
 
 ENROLLMENT_LIFETIME = timedelta(minutes=15)
@@ -36,14 +36,16 @@ OTP_PATTERN = re.compile(r"[0-9]{6}")
 
 
 @transaction.atomic
-def phone_enrollment_response(user, *, interactive=True):
+def phone_enrollment_response(user, *, generation):
     """Issue a credential accepted only at the phone enrollment endpoints."""
     security = _locked_security_state(user)
     current_user = User.objects.select_for_update().filter(pk=user.pk).first()
     fingerprint = remember_fingerprint(user)
-    if (current_user is None or not current_user.is_active or not phone_verification_required(current_user)
+    if (current_user is None or not current_user.is_active or security.generation != generation
             or not constant_time_compare(fingerprint, remember_fingerprint(current_user))):
         raise PermissionDenied("Masuk kembali untuk memverifikasi nomor HP.")
+    if has_verified_phone(current_user):
+        return {}
 
     token = secrets.token_urlsafe(48)
     PhoneEnrollment.objects.update_or_create(
@@ -52,15 +54,14 @@ def phone_enrollment_response(user, *, interactive=True):
             "token_hash": secret_hash(token),
             "expires_at": timezone.now() + ENROLLMENT_LIFETIME,
             "fingerprint": fingerprint,
-            "generation": security.generation,
-            "interactive": interactive,
+            "generation": generation,
             "pending_phone": "",
             "otp_digest": "",
             "otp_expires_at": None,
             "attempts": 0,
         },
     )
-    return {"phone_verification_required": True, "phone_enrollment_token": token}
+    return {"phone_enrollment_token": token}
 
 
 def _locked_enrollment(raw_token):
@@ -79,7 +80,7 @@ def _locked_enrollment(raw_token):
     user = User.objects.select_for_update().filter(pk=proof.user_id).first()
     proof = PhoneEnrollment.objects.select_for_update().filter(pk=proof.pk, token_hash=token_hash).first()
     if (proof is None or proof.expires_at <= timezone.now() or user is None or not user.is_active
-            or proof.generation != security.generation or not phone_verification_required(user)
+            or proof.generation != security.generation or has_verified_phone(user)
             or not constant_time_compare(proof.fingerprint, remember_fingerprint(user))):
         return None, None
     return proof, user
@@ -142,7 +143,7 @@ class PhoneEnrollmentView(APIView):
 
 class PhoneEnrollmentRequestView(PhoneEnrollmentView):
     @swagger_auto_schema(
-        operation_description="Prepare a reverse WhatsApp OTP after sign-in. Open the returned chat link to receive the code.",
+        operation_description="Prepare a reverse WhatsApp OTP for optional phone enrollment. Open the returned chat link to receive the code.",
         security=[],
         request_body=openapi.Schema(
             type=openapi.TYPE_OBJECT,
@@ -229,7 +230,7 @@ class PhoneEnrollmentRequestView(PhoneEnrollmentView):
 
 class PhoneEnrollmentVerifyView(PhoneEnrollmentView):
     @swagger_auto_schema(
-        operation_description="Verify the WhatsApp code and complete sign-in.",
+        operation_description="Verify the WhatsApp code and add the phone number to the signed-in account.",
         security=[],
         request_body=openapi.Schema(
             type=openapi.TYPE_OBJECT,
@@ -286,7 +287,4 @@ class PhoneEnrollmentVerifyView(PhoneEnrollmentView):
             from .serializers import MyTokenObtainPairSerializer
 
             refresh = MyTokenObtainPairSerializer.get_token(user)
-            access = refresh.access_token
-            if proof.interactive:
-                access = stamp_browser_auth(access, user)
-            return Response({"access": str(access), "refresh": str(refresh)})
+            return Response({"access": stamp_browser_auth(refresh.access_token, user), "refresh": str(refresh)})

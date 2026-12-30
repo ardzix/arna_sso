@@ -1,7 +1,5 @@
-"""Shared policy for human authentication and phone enrollment."""
+"""Phone number format and verified identity for optional enrollment."""
 import re
-
-from django.conf import settings
 
 from .libs.utils import normalize_phone_number
 
@@ -13,8 +11,6 @@ def canonical_phone_number(value):
     return phone if phone and len(phone) <= 15 else None
 
 
-def phone_verification_required(user):
+def has_verified_phone(user):
     phone = canonical_phone_number(user.phone_number)
-    return settings.SSO_REQUIRE_VERIFIED_PHONE and not (
-        user.phone_verified and phone and phone == user.phone_number
-    )
+    return bool(user.phone_verified and phone and phone == user.phone_number)

@@ -4,7 +4,6 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.tokens import AccessToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
@@ -16,6 +15,7 @@ from django.utils.timezone import now
 from authentication.models import ServiceAccount, User
 from authentication.serializers import UserSerializer, MyTokenObtainPairSerializer, PreAuthTokenSerializer, MyTokenRefreshSerializer
 from datetime import timedelta
+from .libs.utils import generate_otp
 from .signals import send_otp_email
 from django.contrib.auth.tokens import PasswordResetTokenGenerator
 from django.utils.encoding import force_bytes, force_str
@@ -25,7 +25,6 @@ from django.conf import settings
 from authentication.serializers import PasswordResetRequestSerializer, PasswordResetConfirmSerializer, ChangePasswordSerializer
 from user_profile.models import UserProfile
 from .mfa import begin_enrollment, verify_factor, limit_invalid_challenge
-from .otp_purpose import EMAIL_ACTIVATION, PASSWORD_RESET, clear_otp, matches_otp
 from rest_framework.exceptions import Throttled
 from rest_framework_simplejwt.exceptions import TokenError
 from django.core.exceptions import ValidationError
@@ -183,17 +182,13 @@ class RegisterView(APIView):
         serializer = UserSerializer(data=request.data)
         if serializer.is_valid():
             user = serializer.save()
+            refresh = MyTokenObtainPairSerializer.get_token(user)
+
             # Emit signal to log the registration asynchronously
             user_registered.send(
                 sender=self.__class__, user=user, metadata={"email": user.email}
             )
-            if settings.SSO_REQUIRE_VERIFIED_PHONE:
-                return Response(
-                    {"email_verification_required": True, "phone_verification_required": True,
-                     "detail": "Verify your email, then sign in to verify your WhatsApp number."},
-                    status=status.HTTP_201_CREATED,
-                )
-            refresh = MyTokenObtainPairSerializer.get_token(user)
+
             return Response(
                 {
                     "refresh": str(refresh),
@@ -252,9 +247,6 @@ class LoginView(TokenObtainPairView):
 
 
 class LogoutView(APIView):
-    # A previously issued credential can still be used to end its own session.
-    authentication_classes = [JWTAuthentication]
-
     @swagger_auto_schema(
         operation_description="Logout user by blacklisting the refresh token.",
         request_body=openapi.Schema(
@@ -542,7 +534,10 @@ class MFAAwareLoginView(APIView):
                 user_logged_in.send(
                     sender=self.__class__, user=user, metadata={"email": user.email}
                 )
-                return Response(interactive_login_payload(user), status=status.HTTP_200_OK)
+                return Response(
+                    interactive_login_payload(user, offer_phone_enrollment=request.data.get("offer_phone_enrollment")),
+                    status=status.HTTP_200_OK,
+                )
         else:
             return Response(
                 {"error": "Invalid credentials"}, status=status.HTTP_400_BAD_REQUEST
@@ -608,7 +603,7 @@ class MFAVerifyView(APIView):
         if error:
             return mfa_failure(error, wait)
         user.refresh_from_db()
-        return Response(interactive_login_payload(user))
+        return Response(interactive_login_payload(user, offer_phone_enrollment=request.data.get("offer_phone_enrollment")))
 
 
 def mfa_failure(error, wait=None):
@@ -662,18 +657,16 @@ class VerifyEmailView(APIView):
             404: "User not found.",
         },
     )
-    @transaction.atomic
     def post(self, request):
         email = request.data.get("email")
         otp = request.data.get("otp")
-        if not isinstance(email, str) or not isinstance(otp, str):
-            return Response({"error": "Invalid email or OTP."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            user = User.objects.select_for_update().get(email=email)
-            if matches_otp(user, otp, purpose=EMAIL_ACTIVATION, recipient=user.email):
+            user = User.objects.get(email=email)
+            if user.otp == otp and user.otp_expiration > now():
                 user.is_active = True
-                clear_otp(user)
+                user.otp = None  # Clear OTP after successful verification
+                user.otp_expiration = None
                 user.save()
 
                 return Response({"message": "Email verified successfully."})
@@ -744,7 +737,7 @@ class PasswordResetRequestView(APIView):
             # Use async_task to send OTP email, matching registration flow
             from django_q.tasks import async_task
             from authentication.signals import send_otp_email as send_otp
-            async_task(send_otp, user.email, PASSWORD_RESET)
+            async_task(send_otp, user.email)
             # Audit log
             from audit_logging.models import AuditLog
             AuditLog.objects.create(user=user, action="password_reset_requested", metadata={"email": email})
@@ -763,7 +756,6 @@ class PasswordResetConfirmView(APIView):
             400: "Invalid OTP or user.",
         },
     )
-    @transaction.atomic
     def post(self, request):
         serializer = PasswordResetConfirmSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -771,10 +763,11 @@ class PasswordResetConfirmView(APIView):
         otp = serializer.validated_data["otp"]
         new_password = serializer.validated_data["new_password"]
         try:
-            user = User.objects.select_for_update().get(email=email)
-            if matches_otp(user, otp, purpose=PASSWORD_RESET, recipient=user.email):
+            user = User.objects.get(email=email)
+            if user.otp == otp and user.otp_expiration and user.otp_expiration > now():
                 user.set_password(new_password)
-                clear_otp(user)
+                user.otp = None
+                user.otp_expiration = None
                 user.save()
                 # Audit log
                 from audit_logging.models import AuditLog
@@ -892,7 +885,7 @@ class GoogleLoginView(APIView):
             )
             return Response(
                 {
-                    **interactive_login_payload(user),
+                    **interactive_login_payload(user, offer_phone_enrollment=request.data.get("offer_phone_enrollment")),
                     "email": email,
                     "full_name": profile.full_name,
                 },

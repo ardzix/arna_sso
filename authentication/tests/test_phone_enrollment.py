@@ -15,11 +15,11 @@ from rest_framework_simplejwt.tokens import AccessToken
 from authentication.libs.utils import send_otp_to_n8n
 from authentication.models import PhoneEnrollment, PhoneEnrollmentDeliveryBucket, User
 from authentication.phone_enrollment import MAX_GUESSES, MAX_SENDS, phone_enrollment_response
-from authentication.phone_policy import phone_verification_required
-from authentication.remember_me import revoke_all_browsers
+from authentication.phone_policy import has_verified_phone
+from authentication.remember_me import get_browser_generation, revoke_all_browsers
 
 
-@override_settings(SSO_REQUIRE_VERIFIED_PHONE=True, SSO_REVERSE_WHATSAPP_NUMBER="+6280000123456")
+@override_settings(SSO_REVERSE_WHATSAPP_NUMBER="+6280000123456")
 class PhoneEnrollmentTests(TestCase):
     request_url = "/api/auth/phone-enrollment/request/"
     verify_url = "/api/auth/phone-enrollment/verify/"
@@ -37,10 +37,9 @@ class PhoneEnrollmentTests(TestCase):
         self.addCleanup(patcher.stop)
         self.client = APIClient()
 
-    def issue(self, user, *, interactive=True):
-        response = phone_enrollment_response(user, interactive=interactive)
-        self.assertTrue(response["phone_verification_required"])
-        self.assertEqual(set(response), {"phone_verification_required", "phone_enrollment_token"})
+    def issue(self, user):
+        response = phone_enrollment_response(user, generation=get_browser_generation(user.pk))
+        self.assertEqual(set(response), {"phone_enrollment_token"})
         return response["phone_enrollment_token"]
 
     def request_code(self, phone=None, token=None):
@@ -66,17 +65,14 @@ class PhoneEnrollmentTests(TestCase):
         self.assertNotIn("otp", response.json())
         return self.sender.call_args.args[1]
 
-    def test_verified_phone_is_required_and_number_format_is_bounded(self):
-        self.assertTrue(phone_verification_required(self.user))
+    def test_verified_phone_identity_and_number_format_are_bounded(self):
+        self.assertFalse(has_verified_phone(self.user))
         self.user.phone_verified = True
         for value in (None, "", "6281234567890123456", "6281234ABC567890", "+62 (812) 3456-7899"):
             self.user.phone_number = value
-            self.assertTrue(phone_verification_required(self.user))
+            self.assertFalse(has_verified_phone(self.user))
         self.user.phone_number = self.normalized_phone
-        self.assertFalse(phone_verification_required(self.user))
-        with override_settings(SSO_REQUIRE_VERIFIED_PHONE=False):
-            self.user.phone_number = None
-            self.assertFalse(phone_verification_required(self.user))
+        self.assertTrue(has_verified_phone(self.user))
         self.assertEqual(self.request_code(phone="6281234567890123456").status_code, 400)
         self.sender.assert_not_called()
 
@@ -104,12 +100,6 @@ class PhoneEnrollmentTests(TestCase):
         self.assertEqual(self.user.otp, "123456")
         self.assertEqual(self.verify(otp).json()["error"], "phone_enrollment_expired")
         self.assertEqual(self.request_code().status_code, 401)
-
-    def test_noninteractive_proof_does_not_stamp_browser_auth(self):
-        self.token = self.issue(self.user, interactive=False)
-        response = self.verify(self.send_and_get_code())
-        self.assertEqual(response.status_code, 200)
-        self.assertNotIn("browser_auth_at", AccessToken(response.json()["access"]))
 
     def test_account_locks_after_bounded_guesses_for_the_code(self):
         otp = self.send_and_get_code()
@@ -212,13 +202,12 @@ class PhoneEnrollmentTests(TestCase):
         self.assertEqual(self.verify(otp).status_code, 200)
 
 
-@override_settings(SSO_REQUIRE_VERIFIED_PHONE=True)
 @skipUnless(connection.vendor == "postgresql", "Requires shared PostgreSQL row locking.")
 class PhoneEnrollmentConcurrencyTests(TransactionTestCase):
     def test_concurrent_correct_otp_requests_only_consume_the_proof_once(self):
         cache.clear()
         user = User.objects.create_user(email="parallel-enrollment@example.test", is_active=True)
-        token = phone_enrollment_response(user)["phone_enrollment_token"]
+        token = phone_enrollment_response(user, generation=get_browser_generation(user.pk))["phone_enrollment_token"]
         with patch("authentication.phone_enrollment.send_otp_to_n8n") as sender:
             response = APIClient().post(
                 PhoneEnrollmentTests.request_url,

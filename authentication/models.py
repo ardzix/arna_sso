@@ -42,9 +42,6 @@ class User(AbstractBaseUser, PermissionsMixin):
     mfa_secret = models.CharField(max_length=32, null=True, blank=True)
     otp = models.CharField(max_length=6, null=True, blank=True)
     otp_expiration = models.DateTimeField(null=True, blank=True)
-    otp_purpose = models.CharField(max_length=32, blank=True, default="")
-    otp_recipient = models.CharField(max_length=254, blank=True, default="")
-    otp_failed_attempts = models.PositiveSmallIntegerField(default=0)
     last_otp_sent = models.DateTimeField(null=True, blank=True)  # Tracks last OTP sent time
     phone_number = models.CharField(max_length=20, null=True, blank=True, unique=True)
     phone_verified = models.BooleanField(default=False)
@@ -489,7 +486,6 @@ class PhoneEnrollment(models.Model):
     expires_at = models.DateTimeField()
     fingerprint = models.CharField(max_length=64)
     generation = models.PositiveBigIntegerField()
-    interactive = models.BooleanField()
     pending_phone = models.CharField(max_length=15, blank=True, default="")
     otp_digest = models.CharField(max_length=64, blank=True, default="")
     otp_expires_at = models.DateTimeField(null=True)

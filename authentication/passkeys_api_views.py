@@ -29,12 +29,12 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 
 from authentication.browser_auth import interactive_login_payload
-from authentication.verified_auth import PhoneVerifiedJWTAuthentication
 from authentication.signals import user_logged_in
 from user_profile.models import UserProfile
 
@@ -69,7 +69,7 @@ class PasskeyRegisterBeginView(APIView):
     Returns PublicKeyCredentialCreationOptions to pass to navigator.credentials.create().
     """
     permission_classes = [IsAuthenticated]
-    authentication_classes = [PhoneVerifiedJWTAuthentication]
+    authentication_classes = [JWTAuthentication]  # No SessionAuthentication — avoids CSRF enforcement
 
     @swagger_auto_schema(
         operation_summary="Passkey Register — Begin",
@@ -147,7 +147,7 @@ class PasskeyRegisterCompleteView(APIView):
     Body: the PublicKeyCredential JSON from navigator.credentials.create().
     """
     permission_classes = [IsAuthenticated]
-    authentication_classes = [PhoneVerifiedJWTAuthentication]
+    authentication_classes = [JWTAuthentication]
 
     @swagger_auto_schema(
         operation_summary="Passkey Register — Complete",
@@ -358,6 +358,8 @@ class PasskeyLoginCompleteView(APIView):
             server = getServer(request)
 
             data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+            offer_phone_enrollment = request.data.get("offer_phone_enrollment")
+            data.pop("offer_phone_enrollment", None)
             credential_id = data.get('id')
 
             if not credential_id:
@@ -392,6 +394,7 @@ class PasskeyLoginCompleteView(APIView):
                     },
                     status=status.HTTP_403_FORBIDDEN,
                 )
+
             # Emit audit signal
             user_logged_in.send(
                 sender=self.__class__,
@@ -408,7 +411,7 @@ class PasskeyLoginCompleteView(APIView):
 
             return Response(
                 {
-                    **interactive_login_payload(user),
+                    **interactive_login_payload(user, offer_phone_enrollment=offer_phone_enrollment),
                     "email": user.email,
                     "full_name": full_name,
                 },
@@ -432,7 +435,7 @@ class PasskeyListView(APIView):
     List all passkeys registered to the authenticated user.
     """
     permission_classes = [IsAuthenticated]
-    authentication_classes = [PhoneVerifiedJWTAuthentication]
+    authentication_classes = [JWTAuthentication]
 
     @swagger_auto_schema(
         operation_summary="Passkey — List registered keys",
@@ -477,7 +480,7 @@ class PasskeyDeleteView(APIView):
     Delete a specific passkey by its ID.
     """
     permission_classes = [IsAuthenticated]
-    authentication_classes = [PhoneVerifiedJWTAuthentication]
+    authentication_classes = [JWTAuthentication]
 
     @swagger_auto_schema(
         operation_summary="Passkey — Delete a key",

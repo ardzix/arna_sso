@@ -20,13 +20,15 @@ def stamp_browser_auth(access, user):
     return str(access)
 
 
-def interactive_login_payload(user):
-    from .phone_policy import phone_verification_required
+def interactive_login_payload(user, *, offer_phone_enrollment=False):
+    from .phone_policy import has_verified_phone
     from .serializers import MyTokenObtainPairSerializer
 
-    if phone_verification_required(user):
+    refresh = MyTokenObtainPairSerializer.get_token(user)
+    access = refresh.access_token
+    payload = {"refresh": str(refresh), "access": stamp_browser_auth(access, user)}
+    if offer_phone_enrollment is True and not has_verified_phone(user):
         from .phone_enrollment import phone_enrollment_response
 
-        return phone_enrollment_response(user)
-    refresh = MyTokenObtainPairSerializer.get_token(user)
-    return {"refresh": str(refresh), "access": stamp_browser_auth(refresh.access_token, user)}
+        payload.update(phone_enrollment_response(user, generation=access["browser_auth_generation"]))
+    return payload

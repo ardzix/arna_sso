@@ -17,7 +17,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.utils.mediatypes import media_type_matches
 from rest_framework.views import APIView
-from authentication.verified_auth import PhoneVerifiedJWTAuthentication
+from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from audit_logging.models import AuditLog
 from organization.models import OrganizationMember
@@ -48,7 +48,7 @@ def canonical_id(value):
         pass
 
 
-class BnkResourceAuthentication(PhoneVerifiedJWTAuthentication):
+class BnkResourceAuthentication(JWTAuthentication):
     def get_validated_token(self, raw_token):
         try:
             claims = jwt.decode(

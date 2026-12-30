@@ -7,10 +7,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.tokens import AccessToken
 
 from authentication.crm_proof import crm_dashboard_proof
-from authentication.verified_auth import PhoneVerifiedJWTAuthentication
 from organization.models import OrganizationMember
 
 
@@ -32,7 +32,7 @@ class CRMGrantIPThrottle(SimpleRateThrottle):
 
 
 class CRMTokenView(APIView):
-    authentication_classes = [PhoneVerifiedJWTAuthentication]
+    authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated]
     throttle_classes = [CRMGrantUserThrottle, CRMGrantIPThrottle]
 

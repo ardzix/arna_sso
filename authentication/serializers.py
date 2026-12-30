@@ -6,10 +6,6 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from organization.models import OrganizationMember
 from iam.models import Permission
 from django.contrib.auth import get_user_model
-from django.conf import settings
-from rest_framework.exceptions import AuthenticationFailed
-
-from .verified_auth import require_verified_phone
 
 AuthUser = get_user_model()
 
@@ -33,7 +29,6 @@ class UserSerializer(serializers.ModelSerializer):
 class MyTokenObtainPairSerializer(TokenObtainPairSerializer):
     @classmethod
     def get_token(cls, user):
-        require_verified_phone(user)
         token = super().get_token(user)
         return cls.add_user_claims(token, user)
 
@@ -41,7 +36,6 @@ class MyTokenObtainPairSerializer(TokenObtainPairSerializer):
     def access_for_user(cls, user):
         # App BFF sessions need an access JWT, never a newly persisted refresh.
         from rest_framework_simplejwt.tokens import AccessToken
-        require_verified_phone(user)
         return cls.add_user_claims(AccessToken.for_user(user), user)
 
     @classmethod
@@ -189,15 +183,13 @@ class MyTokenRefreshSerializer(TokenRefreshSerializer):
     from the latest active organization session.
     """
     def validate(self, attrs):
-        # Check current account state before SimpleJWT can rotate a refresh token.
+        # Keep built-in validation behavior (invalid/expired/blacklist handling).
+        data = super().validate(attrs)
+
+        # Resolve user from provided refresh token.
         incoming_refresh = RefreshToken(attrs["refresh"])
         user_id = incoming_refresh.get("user_id")
         user = AuthUser.objects.filter(id=user_id).first()
-        if settings.SSO_REQUIRE_VERIFIED_PHONE and (not user or not user.is_active):
-            raise AuthenticationFailed("Sign in again through Arna SSO.")
-        if user:
-            require_verified_phone(user)
-        data = super().validate(attrs)
         if not user:
             return data
 

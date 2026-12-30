@@ -19,7 +19,6 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import AccessToken
 
 from authentication.models import ServiceAccount
-from authentication.verified_auth import require_verified_phone
 from organization.models import OrganizationMember
 
 SMART_HOME_CLIENT_ID = "arna-smart-home"
@@ -77,7 +76,6 @@ def workspace_ids(member):
 
 
 def verified_workspace(user):
-    require_verified_phone(user)
     member = OrganizationMember.objects.select_related("organization", "user").filter(user=user, is_session_active=True).first()
     if not user.is_active or member is None:
         raise PermissionDenied("Select an active organization before opening Smart Home.")
