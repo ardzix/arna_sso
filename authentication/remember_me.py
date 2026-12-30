@@ -13,6 +13,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from rest_framework.exceptions import PermissionDenied
 
 from .browser_auth import remember_fingerprint
+from .phone_policy import phone_verification_required
 from .models import (
     RememberBrowserBinding, RememberBrowserCredential, RememberBrowserFamily,
     RememberLoginProofUse, SSOAppSession, User, UserBrowserSecurityState,
@@ -177,6 +178,8 @@ def restore_browser(raw):
     credential = RememberBrowserCredential.objects.select_for_update().filter(pk=credential.pk).first()
     current_user = User.objects.filter(pk=family.user_id).first()
     if credential is None or current_user is None:
+        return RestoreResult("invalid")
+    if phone_verification_required(current_user):
         return RestoreResult("invalid")
     now = timezone.now()
     if not family_is_valid(family, current_user, now):

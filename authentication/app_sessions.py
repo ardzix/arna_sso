@@ -16,6 +16,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.throttling import SimpleRateThrottle
 
 from authentication.models import SSOAppSession, SSOAuthorizationCode, SSOAllowedRedirectURI
+from authentication.phone_policy import phone_verification_required
 from authentication.serializers import MyTokenObtainPairSerializer
 from authentication.remember_me import browser_session_valid, revoke_browser
 from authentication.sso_views import (
@@ -44,6 +45,8 @@ def failure(detail="Your SSO session has ended. Please sign in again.", status=4
 
 
 def central_session(key, user):
+    if phone_verification_required(user):
+        return None
     store = SessionStore(session_key=key)
     valid = browser_session_valid(store, user)
     return store if valid else None

@@ -4,6 +4,8 @@
     const config = JSON.parse(el("sso-login-config").textContent);
     let mfa = null;
     let otp = null;
+    let phoneEnrollmentToken = null;
+    let enrollmentPhone = null;
     let busy = false;
 
     function status(message, error = false) {
@@ -49,6 +51,11 @@
             await work();
         } catch (error) {
             if (error.code === "invalid_session" && mfa) resetMfa();
+            if (error.code === "phone_enrollment_expired" && phoneEnrollmentToken) {
+                closePhoneEnrollment();
+                status("Sesi verifikasi berakhir. Silakan masuk kembali.", true);
+                return;
+            }
             status(error.name === "AbortError" ? "Koneksi terlalu lama. Coba lagi." : error.message, true);
         } finally {
             busy = false;
@@ -63,6 +70,36 @@
         el("methods").hidden = false;
     }
 
+    function resetPhoneEnrollmentCode() {
+        enrollmentPhone = null;
+        el("enrollmentPhone").disabled = false;
+        el("enrollmentCode").hidden = true;
+        el("enrollmentOtp").required = false;
+        el("enrollmentOtp").value = "";
+        el("enrollmentActions").hidden = true;
+        el("enrollmentSubmit").textContent = "Kirim kode";
+    }
+
+    function closePhoneEnrollment() {
+        phoneEnrollmentToken = null;
+        resetPhoneEnrollmentCode();
+        el("enrollmentPhone").value = "";
+        el("phoneEnrollmentForm").hidden = true;
+        el("methods").hidden = false;
+        const field = el("passwordForm").hidden ? "phone" : "email";
+        el(field).focus();
+    }
+
+    function openPhoneEnrollment(token) {
+        if (typeof token !== "string" || !token) throw new Error("SSO tidak mengembalikan sesi verifikasi yang valid.");
+        resetMfa();
+        resetPhoneEnrollmentCode();
+        phoneEnrollmentToken = token;
+        el("methods").hidden = true;
+        el("phoneEnrollmentForm").hidden = false;
+        el("enrollmentPhone").focus();
+    }
+
     async function finish(data) {
         if (data.mfa_required && typeof data.token === "string") {
             mfa = data.token;
@@ -70,6 +107,10 @@
             el("mfaForm").hidden = false;
             el("mfaToken").focus();
             status("Masukkan kode dari aplikasi authenticator.");
+            return;
+        }
+        if (data.phone_verification_required === true) {
+            openPhoneEnrollment(data.phone_enrollment_token);
             return;
         }
         if (typeof data.access !== "string" || !data.access) throw new Error("SSO tidak mengembalikan sesi yang valid.");
@@ -105,6 +146,52 @@
         run(async () => finish(await request("/api/auth/mfa/verify/", {token: mfa, mfa_token: el("mfaToken").value})));
     };
     el("cancelMfa").onclick = () => { resetMfa(); status(""); };
+
+    async function sendEnrollmentCode(phone) {
+        const data = await request("/api/auth/phone-enrollment/request/", {
+            phone_enrollment_token: phoneEnrollmentToken, phone_number: phone,
+        });
+        enrollmentPhone = phone;
+        el("enrollmentPhone").disabled = true;
+        el("enrollmentCode").hidden = false;
+        el("enrollmentOtp").required = true;
+        el("enrollmentOtp").value = "";
+        el("enrollmentActions").hidden = false;
+        el("enrollmentSubmit").textContent = "Verifikasi kode";
+        el("enrollmentOtp").focus();
+        const wait = Number.isInteger(data.retry_after) && data.retry_after > 0
+            ? " Anda bisa mengirim ulang kode dalam " + data.retry_after + " detik."
+            : "";
+        status("Periksa WhatsApp Anda untuk kode verifikasi." + wait);
+    }
+
+    el("phoneEnrollmentForm").onsubmit = (event) => {
+        event.preventDefault();
+        if (!phoneEnrollmentToken) return;
+        run(async () => {
+            if (enrollmentPhone) {
+                const data = await request("/api/auth/phone-enrollment/verify/", {
+                    phone_enrollment_token: phoneEnrollmentToken, otp: el("enrollmentOtp").value.trim(),
+                });
+                if (typeof data.access !== "string" || !data.access) throw new Error("SSO tidak mengembalikan sesi yang valid.");
+                closePhoneEnrollment();
+                await finish(data);
+                return;
+            }
+            const phone = el("enrollmentPhone").value.replace(/[\s().-]/g, "");
+            if (!/^\+?\d{8,15}$/.test(phone)) throw new Error("Masukkan nomor WhatsApp yang valid.");
+            await sendEnrollmentCode(phone);
+        });
+    };
+    el("enrollmentResend").onclick = () => {
+        if (phoneEnrollmentToken && enrollmentPhone) run(() => sendEnrollmentCode(enrollmentPhone));
+    };
+    el("enrollmentChangePhone").onclick = () => {
+        resetPhoneEnrollmentCode();
+        el("enrollmentPhone").focus();
+        status("");
+    };
+    el("enrollmentCancel").onclick = () => { closePhoneEnrollment(); status(""); };
 
     function resetOtp() {
         otp = null;
@@ -183,7 +270,7 @@
                 window.google.accounts.id.initialize({
                     client_id: config.googleClientId,
                     callback: ({credential}) => run(async () => {
-                        if (mfa) return;
+                        if (mfa || phoneEnrollmentToken) return;
                         await finish(await request("/api/auth/google-login/", {token: credential}));
                     }),
                 });

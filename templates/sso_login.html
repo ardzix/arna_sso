@@ -207,6 +207,8 @@
         .remember-choice label { display: flex; align-items: flex-start; gap: 10px; margin: 0; font-weight: 400; line-height: 1.4; cursor: pointer; }
         .remember-choice input { flex: 0 0 18px; width: 18px; height: 18px; margin: 1px 0 0; padding: 0; accent-color: var(--primary); }
         .remember-choice .hint { margin: 5px 0 0 28px; }
+        #phoneEnrollmentTitle { margin: 16px 0 8px; font-size: 18px; }
+        .phone-enrollment-actions { display: flex; gap: 8px; }
         button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
             outline: 2px solid var(--primary-dark); outline-offset: 2px;
         }
@@ -242,9 +244,9 @@
                 <button class="secondary" type="submit">Keluar dari semua perangkat</button>
             </form>
         {% else %}
-            <p>Pilih metode untuk masuk ke akun Anda.</p>
             <noscript><p class="error">Aktifkan JavaScript untuk menggunakan formulir ini.</p></noscript>
             <div id="methods">
+                <p>Pilih metode untuk masuk ke akun Anda.</p>
                 <button id="passkeyButton" class="secondary" type="button">Masuk dengan passkey</button>
                 {% if login_config.googleClientId %}
                     <div id="googleButton" class="google" aria-label="Masuk dengan Google"></div>
@@ -289,6 +291,22 @@
                 <input id="mfaToken" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
                 <button class="primary" type="submit">Verifikasi MFA</button>
                 <button id="cancelMfa" class="secondary" type="button">Kembali ke pilihan login</button>
+            </form>
+            <form id="phoneEnrollmentForm" method="post" aria-labelledby="phoneEnrollmentTitle" hidden>
+                <h2 id="phoneEnrollmentTitle">Verifikasi nomor WhatsApp</h2>
+                <p id="phoneEnrollmentHelp" class="hint">Verifikasi nomor WhatsApp Anda untuk melanjutkan masuk.</p>
+                <label for="enrollmentPhone">Nomor WhatsApp</label>
+                <input id="enrollmentPhone" type="tel" autocomplete="tel" placeholder="08…" required aria-describedby="phoneEnrollmentHelp">
+                <div id="enrollmentCode" hidden>
+                    <label for="enrollmentOtp">Kode WhatsApp</label>
+                    <input id="enrollmentOtp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+                </div>
+                <button id="enrollmentSubmit" class="primary" type="submit">Kirim kode</button>
+                <div id="enrollmentActions" class="phone-enrollment-actions" hidden>
+                    <button id="enrollmentChangePhone" class="secondary" type="button">Ganti nomor</button>
+                    <button id="enrollmentResend" class="secondary" type="button">Kirim ulang kode</button>
+                </div>
+                <button id="enrollmentCancel" class="secondary" type="button">Kembali ke pilihan login</button>
             </form>
             <div class="remember-choice">
                 <label for="rememberMe">

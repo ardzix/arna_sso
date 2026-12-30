@@ -1,9 +1,9 @@
 from django.dispatch import receiver, Signal
 from django_q.tasks import async_task
 from authentication.models import User
-from datetime import timedelta
-from django.utils.timezone import now
-from .libs.utils import send_otp_email as soe, generate_otp
+from django.db import transaction
+from .libs.utils import generate_otp, send_otp_email as soe
+from .otp_purpose import EMAIL_ACTIVATION, set_otp
 
 # Define custom signals
 user_registered = Signal()
@@ -46,15 +46,16 @@ def handle_mfa_login_attempt(sender, user, metadata, **kwargs):
 def handle_token_refresh(sender, user, metadata, **kwargs):
     pass
 
-def send_otp_email(email):
+def send_otp_email(email, purpose=EMAIL_ACTIVATION):
     # Skip email verification for placeholder emails (WhatsApp registrations)
     if email.endswith('@arnatech.local'):
         return
     
     otp = generate_otp()
+    with transaction.atomic():
+        user = User.objects.select_for_update().get(email=email)
+        if purpose == EMAIL_ACTIVATION and user.is_active:
+            return
+        set_otp(user, otp, purpose=purpose, recipient=user.email)
+        user.save()
     soe(email=email, otp=otp)
-    user = User.objects.get(email=email)
-    user.otp = otp
-    user.otp_expiration = now() + timedelta(minutes=10)
-    user.last_otp_sent = now()
-    user.save()

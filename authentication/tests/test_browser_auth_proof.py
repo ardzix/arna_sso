@@ -82,19 +82,24 @@ class InteractiveBrowserProofTests(TestCase):
         UserPasskey.objects.create(user=self.user, token=websafe_encode(credential), credential_id=websafe_encode(credential_id), name='Synthetic verified key', platform='test', enabled=True)
         server = Fido2Server({'id': 'sso.arnatech.id', 'name': 'Synthetic SSO'}, verify_origin=lambda origin: origin == 'https://sso.arnatech.id')
         with patch('authentication.passkeys_api_views.getServer', return_value=server):
-            for verified, expected in [(False, 400), (True, 200)]:
+            for verified, phone_required, expected in [(False, False, 400), (True, False, 200), (True, True, 200)]:
                 begun = self.client.get('/api/auth/passkeys/login/begin/')
                 self.assertEqual(begun.status_code, 200, begun.data)
                 self.assertEqual(begun.json()['publicKey']['userVerification'], 'required')
                 client_data = json.dumps({'type': 'webauthn.get', 'origin': 'https://sso.arnatech.id', 'challenge': begun.json()['publicKey']['challenge']}).encode()
                 auth_data = hashlib.sha256(b'sso.arnatech.id').digest() + bytes([5 if verified else 1]) + (1).to_bytes(4, 'big')
                 signature = private.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
-                result = self.client.post('/api/auth/passkeys/login/complete/', {
-                    'id': websafe_encode(credential_id), 'rawId': websafe_encode(credential_id), 'type': 'public-key',
-                    'response': {'clientDataJSON': websafe_encode(client_data), 'authenticatorData': websafe_encode(auth_data), 'signature': websafe_encode(signature)},
-                }, format='json')
+                with override_settings(SSO_REQUIRE_VERIFIED_PHONE=phone_required):
+                    result = self.client.post('/api/auth/passkeys/login/complete/', {
+                        'id': websafe_encode(credential_id), 'rawId': websafe_encode(credential_id), 'type': 'public-key',
+                        'response': {'clientDataJSON': websafe_encode(client_data), 'authenticatorData': websafe_encode(auth_data), 'signature': websafe_encode(signature)},
+                    }, format='json')
                 self.assertEqual(result.status_code, expected, result.data)
-                if verified:
+                if phone_required:
+                    self.assertIs(result.data['phone_verification_required'], True)
+                    self.assertNotIn('access', result.data)
+                    self.assertNotIn('refresh', result.data)
+                elif verified:
                     self.assert_fresh(result)
                 else:
                     self.assertNotIn('access', result.data)

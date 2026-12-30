@@ -1,7 +1,7 @@
-import random
 import re
 import requests
 import logging
+import secrets
 from django.core.mail import send_mail
 from django.conf import settings
 
@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 def generate_otp():
     """Generate a random 6-digit OTP."""
-    return str(random.randint(100000, 999999))
+    return str(100000 + secrets.randbelow(900000))
 
 def send_otp_email(email, otp):
     """Send OTP to the user's email."""
@@ -42,7 +42,7 @@ def normalize_phone_number(phone):
     
     return None
 
-def send_otp_whatsapp(phone, otp):
+def send_otp_whatsapp(phone, otp, *, timeout=None):
     """
     Send OTP to WhatsApp via WAHA API.
     phone: normalized E.164 format (e.g., 6285811144421)
@@ -72,7 +72,7 @@ def send_otp_whatsapp(phone, otp):
         "session": "default"
     }
     
-    response = requests.post(url, json=payload, headers=headers)
+    response = requests.post(url, json=payload, headers=headers, timeout=timeout)
     response.raise_for_status()
     return response.json()
 
@@ -157,4 +157,3 @@ def send_otp_to_n8n(phone, otp, webhook_id=None):
         error_msg = f"Unexpected error sending OTP data to n8n for {phone}: {str(e)}"
         logger.error(error_msg, exc_info=True)
         raise Exception(error_msg) from e
-    

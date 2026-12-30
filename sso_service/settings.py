@@ -241,7 +241,7 @@ SWAGGER_SETTINGS = {
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "authentication.verified_auth.PhoneVerifiedJWTAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.AllowAny",
@@ -347,6 +347,7 @@ N8N_WEBHOOK_ID = os.getenv("N8N_WEBHOOK_ID", "")
 N8N_WEBHOOK_AUTH_TOKEN = os.getenv("N8N_WEBHOOK_AUTH_TOKEN", "")
 
 SSO_ALLOWED_REDIRECT_URIS = _env_list("SSO_ALLOWED_REDIRECT_URIS", "")
+SSO_REQUIRE_VERIFIED_PHONE = _env_bool("SSO_REQUIRE_VERIFIED_PHONE", False)
 # Public identifiers shared with the existing account dashboard and WA OTP flow.
 SSO_GOOGLE_CLIENT_ID = os.getenv("SSO_GOOGLE_CLIENT_ID", "783754381988-g2vs7iggs6960i0hkqi1gqjtse94ca7l.apps.googleusercontent.com")
 SSO_REVERSE_WHATSAPP_NUMBER = os.getenv("SSO_REVERSE_WHATSAPP_NUMBER", "6282298344304")

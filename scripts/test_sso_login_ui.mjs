@@ -7,14 +7,21 @@ const source = readFileSync(new URL('../web_assets/authentication/sso_login.js',
 const complete = '/login/session/';
 const login = '/api/auth/login/';
 const mfa = '/api/auth/mfa/verify/';
+const enrollmentRequest = '/api/auth/phone-enrollment/request/';
+const enrollmentVerify = '/api/auth/phone-enrollment/verify/';
+const enrollmentRequired = { phone_verification_required: true, phone_enrollment_token: 'synthetic-enrollment-token' };
 
 function page({ pkce = null, google = false } = {}) {
     const ids = ['status', 'methods', 'mfaForm', 'mfaToken', 'emailMethod', 'waMethod', 'passwordForm',
         'waForm', 'email', 'phone', 'password', 'cancelMfa', 'changePhone', 'waMode', 'otp', 'waCode',
-        'waReverse', 'waChat', 'waSubmit', 'passkeyButton', 'rememberMe'];
+        'waReverse', 'waChat', 'waSubmit', 'passkeyButton', 'rememberMe', 'phoneEnrollmentForm',
+        'enrollmentPhone', 'enrollmentCode', 'enrollmentOtp', 'enrollmentSubmit', 'enrollmentActions',
+        'enrollmentChangePhone', 'enrollmentResend', 'enrollmentCancel'];
+    let focused;
     const elements = new Map(ids.map(id => [id, {
-        value: '', checked: false, disabled: false, hidden: false, textContent: '',
-        classList: { toggle() {} }, focus() {}, setAttribute(name, value) { this[name] = value; },
+        value: '', checked: false, disabled: false, textContent: '',
+        hidden: ['waForm', 'mfaForm', 'phoneEnrollmentForm', 'enrollmentCode', 'enrollmentActions'].includes(id),
+        classList: { toggle() {} }, focus() { focused = id; }, setAttribute(name, value) { this[name] = value; },
         removeAttribute(name) { delete this[name]; },
     }]));
     if (google) elements.set('googleButton', { clientWidth: 300 });
@@ -41,7 +48,9 @@ function page({ pkce = null, google = false } = {}) {
     const document = {
         getElementById: id => elements.get(id) ?? null,
         querySelector: () => ({ value: 'synthetic-csrf' }),
-        querySelectorAll: () => [...elements].filter(([id, element]) => /Button|Method|Submit|cancelMfa|changePhone/.test(id) && !element.disabled).map(([, element]) => element),
+        querySelectorAll: () => [...elements].filter(([id, element]) =>
+            /Button|Method|Submit|cancelMfa|changePhone|enrollmentCancel|enrollmentResend|enrollmentChangePhone/.test(id)
+            && !element.disabled).map(([, element]) => element),
         createElement: () => ({}), head: { appendChild: script => scripts.push(script) },
     };
     const fetch = async (path, options) => {
@@ -64,7 +73,7 @@ function page({ pkce = null, google = false } = {}) {
     const finishWith = (data = { access: 'synthetic-full-access' }) => {
         queue(login, data); queue(complete, { redirect_url: 'https://app.example/callback?code=synthetic' });
     };
-    return { elements, calls, assigned, scripts, queue, settle, submit, finishWith,
+    return { elements, calls, assigned, scripts, queue, settle, submit, finishWith, focused: () => focused,
         googleSignIn: () => googleCallback({ credential: 'synthetic-google-assertion' }) };
 }
 
@@ -160,4 +169,138 @@ test('a failed session completion leaves the choice intact and displays a retrya
     ui.finishWith();
     await ui.submit('passwordForm');
     assert.equal(ui.assigned.length, 1);
+});
+
+test('phone enrollment follows MFA and preserves PKCE and Remember me through OTP verification', async () => {
+    const pkce = { client_id: 'app', redirect_uri: 'https://app.example/callback', state: 'state', code_challenge: 'a'.repeat(43), code_challenge_method: 'S256' };
+    const ui = page({ pkce });
+    ui.elements.get('rememberMe').checked = true;
+    ui.queue(login, { mfa_required: true, token: 'synthetic-mfa-challenge' });
+    await ui.submit('passwordForm');
+    assert.equal(ui.elements.get('phoneEnrollmentForm').hidden, true);
+    assert.equal(ui.calls.length, 1);
+
+    ui.queue(mfa, enrollmentRequired);
+    ui.elements.get('mfaToken').value = '123456';
+    await ui.submit('mfaForm');
+    assert.equal(ui.elements.get('mfaForm').hidden, true);
+    assert.equal(ui.elements.get('mfaToken').value, '');
+    assert.equal(ui.elements.get('methods').hidden, true);
+    assert.equal(ui.elements.get('phoneEnrollmentForm').hidden, false);
+    assert.equal(ui.focused(), 'enrollmentPhone');
+    assert.equal(ui.calls.some(call => call.path === complete), false);
+
+    ui.queue(enrollmentRequest, { retry_after: 60 });
+    ui.elements.get('enrollmentPhone').value = '+62 811-1111-1111';
+    await ui.submit('phoneEnrollmentForm');
+    assert.deepEqual(ui.calls.at(-1).body, { phone_enrollment_token: enrollmentRequired.phone_enrollment_token, phone_number: '+6281111111111' });
+    assert.equal(ui.calls.at(-1).headers.Authorization, undefined);
+    assert.equal(ui.elements.get('enrollmentCode').hidden, false);
+    assert.equal(ui.elements.get('enrollmentOtp').required, true);
+    assert.equal(ui.focused(), 'enrollmentOtp');
+    assert.match(ui.elements.get('status').textContent, /60 detik/);
+    assert.equal(ui.calls.some(call => call.path === complete), false);
+
+    ui.queue(enrollmentVerify, { access: 'synthetic-verified-access', refresh: 'synthetic-refresh' });
+    ui.queue(complete, { redirect_url: 'https://app.example/callback?code=synthetic' });
+    ui.elements.get('enrollmentOtp').value = '654321';
+    await ui.submit('phoneEnrollmentForm');
+    assert.deepEqual(ui.calls.at(-2).body, { phone_enrollment_token: enrollmentRequired.phone_enrollment_token, otp: '654321' });
+    assert.equal(ui.calls.at(-2).headers.Authorization, undefined);
+    assert.equal(ui.calls.at(-1).path, complete);
+    assert.deepEqual(ui.calls.at(-1).body, { ...pkce, remember_me: true });
+    assert.equal(ui.calls.at(-1).headers.Authorization, 'Bearer synthetic-verified-access');
+    assert.equal(ui.elements.get('enrollmentPhone').value, '');
+    assert.equal(ui.elements.get('enrollmentOtp').value, '');
+    assert.deepEqual(ui.assigned, ['https://app.example/callback?code=synthetic']);
+});
+
+test('Google completion opens phone enrollment and ignores a second Google result during enrollment', async () => {
+    const ui = page({ google: true });
+    ui.queue('/api/auth/google-login/', enrollmentRequired);
+    ui.scripts[0].onload();
+    ui.googleSignIn();
+    await ui.settle();
+    assert.equal(ui.elements.get('phoneEnrollmentForm').hidden, false);
+    ui.googleSignIn();
+    await ui.settle();
+    assert.equal(ui.calls.length, 1);
+    assert.equal(ui.assigned.length, 0);
+});
+
+test('passkey completion opens phone enrollment before the browser session', async () => {
+    const ui = page();
+    ui.queue('/api/auth/passkeys/login/begin/', { challenge: 'YQ', allowCredentials: [] });
+    ui.queue('/api/auth/passkeys/login/complete/', enrollmentRequired);
+    ui.elements.get('passkeyButton').onclick();
+    await ui.settle();
+    assert.equal(ui.elements.get('phoneEnrollmentForm').hidden, false);
+    assert.equal(ui.calls.some(call => call.path === complete), false);
+});
+
+test('phone enrollment supports retry, resend and changing the requested number', async () => {
+    const ui = page();
+    ui.queue(login, enrollmentRequired);
+    await ui.submit('passwordForm');
+    ui.elements.get('enrollmentPhone').value = 'abc';
+    await ui.submit('phoneEnrollmentForm');
+    assert.match(ui.elements.get('status').textContent, /nomor WhatsApp yang valid/);
+    assert.equal(ui.calls.length, 1);
+
+    ui.elements.get('enrollmentPhone').value = '081111111111';
+    ui.queue(enrollmentRequest, { detail: 'Coba kirim lagi.' }, 503);
+    await ui.submit('phoneEnrollmentForm');
+    assert.equal(ui.elements.get('status').textContent, 'Coba kirim lagi.');
+    assert.equal(ui.elements.get('enrollmentPhone').disabled, false);
+
+    ui.queue(enrollmentRequest, {});
+    await ui.submit('phoneEnrollmentForm');
+    ui.elements.get('enrollmentOtp').value = '123456';
+    ui.queue(enrollmentVerify, { detail: 'Kode tidak valid.' }, 400);
+    await ui.submit('phoneEnrollmentForm');
+    assert.equal(ui.elements.get('enrollmentCode').hidden, false);
+    assert.equal(ui.elements.get('status').textContent, 'Kode tidak valid.');
+    assert.equal(ui.calls.some(call => call.path === complete), false);
+
+    ui.queue(enrollmentRequest, {});
+    ui.elements.get('enrollmentResend').onclick();
+    await ui.settle();
+    assert.equal(ui.calls.at(-1).body.phone_number, '081111111111');
+    assert.equal(ui.elements.get('enrollmentOtp').value, '');
+    assert.equal(ui.focused(), 'enrollmentOtp');
+
+    ui.elements.get('enrollmentChangePhone').onclick();
+    assert.equal(ui.elements.get('enrollmentPhone').disabled, false);
+    assert.equal(ui.elements.get('enrollmentCode').hidden, true);
+    assert.equal(ui.elements.get('enrollmentOtp').required, false);
+    assert.equal(ui.focused(), 'enrollmentPhone');
+    ui.elements.get('enrollmentPhone').value = '082222222222';
+    ui.queue(enrollmentRequest, {});
+    await ui.submit('phoneEnrollmentForm');
+    assert.equal(ui.calls.at(-1).body.phone_number, '082222222222');
+});
+
+test('canceling or expiring phone enrollment clears the challenge and preserves the Remember me preference', async () => {
+    const ui = page();
+    ui.elements.get('rememberMe').checked = true;
+    ui.queue(login, enrollmentRequired);
+    await ui.submit('passwordForm');
+    ui.elements.get('enrollmentPhone').value = '081111111111';
+    ui.elements.get('enrollmentCancel').onclick();
+    await ui.submit('phoneEnrollmentForm');
+    assert.equal(ui.calls.length, 1);
+    assert.equal(ui.elements.get('enrollmentPhone').value, '');
+    assert.equal(ui.elements.get('methods').hidden, false);
+    assert.equal(ui.elements.get('rememberMe').checked, true);
+    assert.equal(ui.focused(), 'email');
+
+    ui.queue(login, enrollmentRequired);
+    await ui.submit('passwordForm');
+    ui.queue(enrollmentRequest, { error: 'phone_enrollment_expired' }, 401);
+    ui.elements.get('enrollmentPhone').value = '081111111111';
+    await ui.submit('phoneEnrollmentForm');
+    assert.equal(ui.elements.get('phoneEnrollmentForm').hidden, true);
+    assert.equal(ui.elements.get('methods').hidden, false);
+    assert.equal(ui.elements.get('rememberMe').checked, true);
+    assert.match(ui.elements.get('status').textContent, /Silakan masuk kembali/);
 });

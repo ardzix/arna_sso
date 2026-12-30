@@ -42,6 +42,7 @@ from .sso_views import SSOAuthorizeCodeView, SSOTokenExchangeView
 from .smart_home_refresh import SmartHomeRefreshView, SmartHomeRevokeView
 from .crm_session import CRMTokenView
 from .app_sessions import AppSessionCreateView, AppSessionResolveView, AppSessionRevokeView
+from .phone_enrollment import PhoneEnrollmentRequestView, PhoneEnrollmentVerifyView
 from .device_views import DeviceAuthorizeView, DeviceVerificationView, DeviceTokenView, DeviceRefreshView, DeviceRevokeView, DeviceReviewView, DeviceInventoryView, DeviceDetailView
 from .device_status import DeviceStatusView, DeviceIntrospectionView
 
@@ -86,6 +87,8 @@ urlpatterns = [
     # WhatsApp OTP endpoints (push via WAHA)
     path('wa/send-link-otp/', WASendLinkOTPView.as_view(), name='wa_send_link_otp'),
     path('wa/verify-link/', WAVerifyLinkView.as_view(), name='wa_verify_link'),
+    path('phone-enrollment/request/', PhoneEnrollmentRequestView.as_view(), name='phone_enrollment_request'),
+    path('phone-enrollment/verify/', PhoneEnrollmentVerifyView.as_view(), name='phone_enrollment_verify'),
     path('wa/register-request/', WARegisterRequestView.as_view(), name='wa_register_request'),
     path('wa/register-verify/', WARegisterVerifyView.as_view(), name='wa_register_verify'),
     path('wa/send-otp/', WASendOTPView.as_view(), name='wa_send_otp'),
