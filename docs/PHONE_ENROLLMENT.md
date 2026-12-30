@@ -21,4 +21,10 @@ Satu nomor hanya bisa terhubung ke satu akun. Jika nomor sudah dipakai, masuk de
 
 ## Aktivasi deployment
 
-Terapkan migrasi `0021_phone_enrollment` dan uji alur reverse OTP. Alur ini menggunakan konfigurasi yang sama dengan login reverse WhatsApp, yaitu `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_ID`, `N8N_WEBHOOK_AUTH_TOKEN`, dan `SSO_REVERSE_WHATSAPP_NUMBER`.
+Terapkan migrasi `0021_phone_enrollment` dan `0022_account_identity_change`. Uji alur email dan reverse OTP. Alur WhatsApp memakai konfigurasi yang sama dengan login reverse WhatsApp, yaitu `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_ID`, `N8N_WEBHOOK_AUTH_TOKEN`, dan `SSO_REVERSE_WHATSAPP_NUMBER`.
+
+## Login pusat dan keamanan akun
+
+- `/login/` dan `/register/` menggunakan callback PKCE apabila aplikasi mengirim parameter yang valid. Setelah login atau aktivasi pendaftaran tanpa callback, tujuan bawaannya adalah `https://account.arnatech.id/`. Account memulai PKCE sendiri bila belum memiliki sesi lokal. Kelola sesi pusat melalui `/login/?session=1`.
+- Account membaca email masuk dan status nomor WhatsApp melalui GET `/api/auth/identity/`. Nama, bio, foto, dan preferensi tetap memakai API profil. Nomor kontak lama di profil memiliki kegunaan terpisah dari nomor login.
+- Untuk mengganti email atau nomor masuk, buka `/account/security/`, masuk kembali dengan metode SSO, lalu verifikasi kode dari email atau WhatsApp baru. Pergantian mencabut sesi browser dan sesi aplikasi yang terikat ke SSO. PATCH `/api/auth/me/` tidak lagi menerima perubahan kredensial langsung.

@@ -43,6 +43,7 @@ from .smart_home_refresh import SmartHomeRefreshView, SmartHomeRevokeView
 from .crm_session import CRMTokenView
 from .app_sessions import AppSessionCreateView, AppSessionResolveView, AppSessionRevokeView
 from .phone_enrollment import PhoneEnrollmentRequestView, PhoneEnrollmentVerifyView
+from .account_identity import AccountIdentityView
 from .device_views import DeviceAuthorizeView, DeviceVerificationView, DeviceTokenView, DeviceRefreshView, DeviceRevokeView, DeviceReviewView, DeviceInventoryView, DeviceDetailView
 from .device_status import DeviceStatusView, DeviceIntrospectionView
 
@@ -68,6 +69,7 @@ urlpatterns = [
     path('device/introspect/', DeviceIntrospectionView.as_view(), name='device_introspect'),
     path('register/', RegisterView.as_view(), name='register'),
     path('me/', ManageUserView.as_view(), name='manage_user'),
+    path('identity/', AccountIdentityView.as_view(), name='account_identity'),
     path('logout/', LogoutView.as_view(), name='logout'),
     path('token/refresh/', RefreshTokenView.as_view(throttle_classes=HOME_EXCEPTION_THROTTLES), name='token_refresh'),
     path('token/verify/', TokenVerifyView.as_view(), name='token_verify'),

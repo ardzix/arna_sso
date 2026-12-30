@@ -115,6 +115,22 @@ def _wait(until, now):
     return max(0, ceil((until - now).total_seconds()))
 
 
+def reserve_otp_delivery(kind, destination, now):
+    # Keep the existing WhatsApp bucket shared by enrollment and account changes.
+    salt = "arna.sso.phone-enrollment.delivery.v1" if kind == "phone" else "arna.sso.identity.email.delivery.v1"
+    destination_hash = salted_hmac(salt, destination, algorithm="sha256").hexdigest()
+    delivery, _ = PhoneEnrollmentDeliveryBucket.objects.select_for_update().get_or_create(
+        phone_hash=destination_hash, defaults={"window_started_at": now},
+    )
+    if delivery.window_started_at + SEND_WINDOW <= now:
+        delivery.window_started_at, delivery.send_count = now, 0
+    if delivery.send_count >= MAX_SENDS:
+        return _wait(delivery.window_started_at + SEND_WINDOW, now)
+    delivery.send_count += 1
+    delivery.save(update_fields=("window_started_at", "send_count"))
+    return 0
+
+
 def _throttled(wait):
     return _problem("phone_enrollment_throttled", "Tunggu sebelum meminta atau memasukkan kode lagi.", 429, wait)
 
@@ -192,14 +208,8 @@ class PhoneEnrollmentRequestView(PhoneEnrollmentView):
             if not re.fullmatch(r"[1-9][0-9]{7,14}", chat_number):
                 return _delivery_unavailable()
 
-            phone_hash = salted_hmac("arna.sso.phone-enrollment.delivery.v1", phone, algorithm="sha256").hexdigest()
-            delivery, _ = PhoneEnrollmentDeliveryBucket.objects.select_for_update().get_or_create(
-                phone_hash=phone_hash, defaults={"window_started_at": now},
-            )
-            if delivery.window_started_at + SEND_WINDOW <= now:
-                delivery.window_started_at, delivery.send_count = now, 0
-            if delivery.send_count >= MAX_SENDS:
-                return _throttled(_wait(delivery.window_started_at + SEND_WINDOW, now))
+            if wait := reserve_otp_delivery("phone", phone, now):
+                return _throttled(wait)
 
             otp = generate_otp()
             proof.pending_phone = phone
@@ -212,8 +222,6 @@ class PhoneEnrollmentRequestView(PhoneEnrollmentView):
                 "pending_phone", "otp_digest", "otp_expires_at", "attempts",
                 "last_sent_at", "send_window_started_at", "send_count",
             ))
-            delivery.send_count += 1
-            delivery.save(update_fields=("window_started_at", "send_count"))
 
         # Prepare the OTP outside database locks. n8n replies when the user starts the chat.
         try:

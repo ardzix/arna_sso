@@ -501,3 +501,16 @@ class PhoneEnrollmentDeliveryBucket(models.Model):
     phone_hash = models.CharField(max_length=64, primary_key=True)
     window_started_at = models.DateTimeField()
     send_count = models.PositiveSmallIntegerField(default=0)
+
+
+class AccountIdentityChange(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, primary_key=True)
+    kind = models.CharField(max_length=5)
+    destination = models.CharField(max_length=254)
+    browser_hash = models.CharField(max_length=64)
+    otp_digest = models.CharField(max_length=64)
+    expires_at = models.DateTimeField()
+    last_sent_at = models.DateTimeField()
+    window_started_at = models.DateTimeField()
+    send_count = models.PositiveSmallIntegerField(default=1)
+    attempts = models.PositiveSmallIntegerField(default=0)

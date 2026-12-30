@@ -1,0 +1,63 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Daftar | Arna SSO</title>
+    <script src="{% static 'authentication/sso_theme.js' %}"></script>
+    <link rel="stylesheet" href="{% static 'authentication/sso_browser.css' %}">
+</head>
+<body>
+    <main>
+        <header class="login-header">
+            <h1>Daftar Arna SSO</h1>
+            <div class="theme-picker">
+                <label for="themePreference">Tema</label>
+                <select id="themePreference" disabled>
+                    <option value="system">Sistem</option>
+                    <option value="light">Terang</option>
+                    <option value="dark">Gelap</option>
+                </select>
+            </div>
+        </header>
+        {% if login_error %}
+            <p class="error" role="alert">{{ login_error }}</p>
+            <a href="{% url 'sso_login_page' %}">Masuk langsung ke Arna SSO</a>
+        {% else %}
+            <noscript><p class="error">Aktifkan JavaScript untuk menggunakan formulir ini.</p></noscript>
+            <p>Daftar dengan email untuk menggunakan aplikasi Arna.</p>
+            <form id="registerForm" method="post">
+                {% csrf_token %}
+                <label for="registerEmail">Email</label>
+                <input id="registerEmail" type="email" autocomplete="email" required>
+                <label for="registerPassword">Password</label>
+                <input id="registerPassword" type="password" autocomplete="new-password" required>
+                <label for="registerConfirm">Konfirmasi password</label>
+                <input id="registerConfirm" type="password" autocomplete="new-password" required>
+                <button class="primary" type="submit">Daftar dengan email</button>
+                <button id="openVerification" class="secondary" type="button">Sudah punya kode verifikasi email?</button>
+            </form>
+            <form id="activationForm" method="post" aria-labelledby="activationTitle" hidden>
+                <h2 id="activationTitle">Verifikasi email</h2>
+                <label for="activationEmail">Email</label>
+                <input id="activationEmail" type="email" autocomplete="email" required>
+                <label for="activationCode">Kode verifikasi email</label>
+                <input id="activationCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+                <button class="primary" type="submit">Verifikasi dan lanjutkan</button>
+                <button id="resendEmail" class="secondary" type="button">Kirim ulang kode</button>
+                <button id="backToRegister" type="button" class="secondary">Kembali ke pendaftaran</button>
+            </form>
+            <div id="registrationStatus" class="status" role="status" aria-live="polite"></div>
+            <div class="actions">
+                <a href="{{ login_url }}">Masuk ke Arna SSO{% if login_config.googleClientId %}, termasuk dengan Google{% endif %}</a>
+                {% if login_config.reverseWhatsApp %}
+                    <a href="{{ whatsapp_url }}">Daftar lewat WhatsApp (opsional)</a>
+                {% endif %}
+            </div>
+            {{ registration_destination|json_script:"registration-destination" }}
+            <script src="{% static 'authentication/sso_register.js' %}" defer></script>
+        {% endif %}
+    </main>
+</body>
+</html>

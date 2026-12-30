@@ -917,18 +917,20 @@ class ManageUserView(APIView):
         return Response(serializer.data)
 
     @swagger_auto_schema(
-        operation_description="Update details of the currently authenticated user.",
+        operation_description="Read the current account through a legacy PATCH. Use account security to update credentials.",
         request_body=UserSerializer,
         responses={
             200: UserSerializer(),
-            400: "Bad Request",
+            400: "Credential changes require the dedicated account security or password change flow.",
             401: "Unauthorized",
         },
     )
     def patch(self, request):
-        user = request.user
-        serializer = UserSerializer(user, data=request.data, partial=True)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Expected a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+        if "email" in request.data or "password" in request.data:
+            return Response(
+                {"detail": "Update your email in Arna SSO account security, or use the change-password endpoint."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(UserSerializer(request.user).data)

@@ -11,6 +11,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET
 from django.shortcuts import render
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from rest_framework import serializers, status
@@ -97,6 +98,7 @@ def _challenge_from_verifier(verifier, method):
 
 SSO_BROWSER_COOKIE = "__Host-arna_sso"
 SSO_BROWSER_SECONDS = 8 * 3600
+ACCOUNT_HOME = "https://account.arnatech.id/"
 PKCE_FIELDS = ("client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method")
 
 
@@ -144,51 +146,84 @@ def _browser_user(request):
     return None
 
 
-@require_GET
-@never_cache
-def sso_login_page(request):
-    error = None
+def _browser_entry(request, *, registering=False):
+    template = "sso_register.html" if registering else "sso_login.html"
+    params = error = None
+    manage_identity = show_session = whatsapp = False
     try:
-        if any(len(request.GET.getlist(key)) > 1 for key in PKCE_FIELDS):
+        options = (*PKCE_FIELDS, "manage", "session", "method")
+        if any(len(request.GET.getlist(key)) > 1 for key in options):
             raise serializers.ValidationError("Tautan masuk aplikasi tidak valid.")
         params = _browser_params(request.GET)
+        if "manage" in request.GET:
+            if registering or params or request.GET["manage"] != "identity" or "session" in request.GET:
+                raise serializers.ValidationError("Tautan pengaturan akun tidak valid.")
+            manage_identity = True
+        show_session = not registering and not params and request.GET.get("session") == "1"
+        whatsapp = not manage_identity and request.GET.get("method") == "whatsapp"
     except serializers.ValidationError as exc:
         params, error = None, str(exc.detail[0])
-    user = _browser_user(request) if not error else None
+
+    user = _browser_user(request) if not error and not manage_identity else None
     restored = None
-    if not error and user is None:
+    if not error and not manage_identity and user is None:
         restored = restore_browser(request.COOKIES.get(REMEMBER_COOKIE, ""))
         if restored.state == "race":
-            response = render(request, "sso_login.html", {
-                "browser_user": None,
+            return render(request, template, {
                 "login_error": "Sesi sedang dipulihkan di tab lain. Muat ulang halaman ini.",
-                "login_config": {"pkce": params},
             }, status=409)
-            return response
         if restored.state == "restored":
             user = restored.user
             rotate_token(request)
+
+    response = None
     if user and params:
         browser_key = restored.store.session_key if restored and restored.state == "restored" else request.COOKIES[SSO_BROWSER_COOKIE]
         result = _issue_authorization_code(user, params, browser_session_key=browser_key)
         if result.status_code == 201:
             response = HttpResponseRedirect(result.data["redirect_url"])
-            if restored and restored.state == "restored":
-                set_browser_cookie(response, restored.store)
-                set_remember_cookie(response, restored.credential, restored.expires_at)
-            return response
-        error = result.data["error"]
-    response = render(request, "sso_login.html", {
-        "browser_user": user, "login_error": error,
-        "login_config": {"pkce": params, "googleClientId": settings.SSO_GOOGLE_CLIENT_ID,
-                         "reverseWhatsApp": settings.SSO_REVERSE_WHATSAPP_NUMBER},
-    }, status=400 if error else 200)
-    response["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
-    response["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        else:
+            error = result.data["error"]
+    elif user and not show_session:
+        response = HttpResponseRedirect(ACCOUNT_HOME)
+
+    if response is None:
+        query = "?" + urlencode(params) if params else ""
+        login_url = reverse("sso_login_page") + query
+        response = render(request, template, {
+            "browser_user": user,
+            "login_error": error,
+            "account_home": ACCOUNT_HOME,
+            "login_url": login_url,
+            "register_url": reverse("sso_register_page") + query,
+            "whatsapp_url": login_url + ("&" if params else "?") + "method=whatsapp",
+            "login_config": {
+                "pkce": params,
+                "googleClientId": settings.SSO_GOOGLE_CLIENT_ID,
+                "reverseWhatsApp": settings.SSO_REVERSE_WHATSAPP_NUMBER,
+                "manageIdentity": manage_identity,
+                "whatsapp": whatsapp,
+            },
+            "registration_destination": login_url if params else ACCOUNT_HOME,
+        }, status=400 if error else 200)
+        response["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+        response["Referrer-Policy"] = "strict-origin-when-cross-origin"
     if restored and restored.state == "restored":
         set_browser_cookie(response, restored.store)
         set_remember_cookie(response, restored.credential, restored.expires_at)
     return response
+
+
+@require_GET
+@never_cache
+def sso_login_page(request):
+    return _browser_entry(request)
+
+
+@require_GET
+@never_cache
+def sso_register_page(request):
+    return _browser_entry(request, registering=True)
 
 
 @method_decorator(csrf_protect, name="dispatch")
@@ -211,11 +246,18 @@ class SSOBrowserSessionView(APIView):
         if type(remembered) is not bool:
             raise serializers.ValidationError({"remember_me": "Expected true or false."})
         params = _browser_params(request.data)
+        manage_identity = request.data.get("manage_identity", False)
+        if type(manage_identity) is not bool or (manage_identity and params):
+            raise serializers.ValidationError({"manage_identity": "Expected a separate identity management sign-in."})
         with transaction.atomic():
             generation = consume_interactive_proof(request.user, token)
             store = create_browser_session(request.user, generation=generation)
-            destination = "/login/"
-            if params:
+            destination = ACCOUNT_HOME
+            if manage_identity:
+                store["identity_management_at"] = token["browser_auth_at"]
+                store.save()
+                destination = reverse("account_security_page")
+            elif params:
                 result = _issue_authorization_code(request.user, params, browser_session_key=store.session_key)
                 if result.status_code != 201:
                     transaction.set_rollback(True)

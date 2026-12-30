@@ -106,13 +106,18 @@
         window.location.assign(query ? "/login/?" + query : "/login/");
     }
 
+    function allowsPhoneEnrollment() {
+        return !config.manageIdentity && el("offerPhoneEnrollment").checked;
+    }
+
     function withPhoneEnrollmentOffer(body) {
-        return el("offerPhoneEnrollment").checked ? {...body, offer_phone_enrollment: true} : body;
+        return allowsPhoneEnrollment() ? {...body, offer_phone_enrollment: true} : body;
     }
 
     async function createBrowserSession(access, pkce) {
         const session = await request("/login/session/", {
             ...pkce, remember_me: el("rememberMe").checked === true,
+            ...(config.manageIdentity ? {manage_identity: true} : {}),
         }, access);
         if (typeof session.redirect_url !== "string") throw new Error("SSO tidak mengembalikan tujuan masuk.");
         return session.redirect_url;
@@ -128,7 +133,7 @@
             return;
         }
         if (typeof data.access !== "string" || !data.access) throw new Error("SSO tidak mengembalikan sesi yang valid.");
-        if (el("offerPhoneEnrollment").checked && typeof data.phone_enrollment_token === "string" && data.phone_enrollment_token) {
+        if (allowsPhoneEnrollment() && typeof data.phone_enrollment_token === "string" && data.phone_enrollment_token) {
             // Establish the central session first so enrollment can outlast the short-lived login proof.
             await createBrowserSession(data.access, {});
             openPhoneEnrollment(data.phone_enrollment_token);
@@ -148,6 +153,10 @@
 
     el("emailMethod").onclick = () => selectMethod(false);
     el("waMethod").onclick = () => selectMethod(true);
+    if (config.whatsapp) {
+        selectMethod(true);
+        if (config.reverseWhatsApp) el("waMode").value = "reverse";
+    }
     el("passwordForm").onsubmit = (event) => {
         event.preventDefault();
         run(async () => {

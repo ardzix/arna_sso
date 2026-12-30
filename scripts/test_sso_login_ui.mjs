@@ -17,7 +17,7 @@ const enrollmentOffered = {
 const whatsappUrl = 'https://wa.me/628111111111?text=OTP';
 const reverseChallenge = { method: 'reverse', whatsapp_url: whatsappUrl, retry_after: 60 };
 
-function page({ pkce = null, google = false } = {}) {
+function page({ pkce = null, google = false, manageIdentity = false, whatsapp = false } = {}) {
     const ids = ['status', 'methods', 'mfaForm', 'mfaToken', 'emailMethod', 'waMethod', 'passwordForm',
         'waForm', 'email', 'phone', 'password', 'cancelMfa', 'changePhone', 'waMode', 'otp', 'waCode',
         'waReverse', 'waChat', 'waSubmit', 'passkeyButton', 'rememberMe', 'rememberChoice', 'phoneEnrollmentForm',
@@ -32,7 +32,7 @@ function page({ pkce = null, google = false } = {}) {
         removeAttribute(name) { delete this[name]; },
     }]));
     if (google) elements.set('googleButton', { clientWidth: 300 });
-    elements.set('sso-login-config', { textContent: JSON.stringify({ pkce, googleClientId: google ? 'synthetic-google-client' : '', reverseWhatsApp: '628111111111' }) });
+    elements.set('sso-login-config', { textContent: JSON.stringify({ pkce, manageIdentity, whatsapp, googleClientId: google ? 'synthetic-google-client' : '', reverseWhatsApp: '628111111111' }) });
     const calls = [];
     const responses = new Map();
     const assigned = [];
@@ -397,4 +397,24 @@ test('expiry clears enrollment details while leaving skip available', async () =
     ui.elements.get('enrollmentSkip').onclick();
     assert.equal(ui.calls.filter(call => call.path === complete).length, 1);
     assert.deepEqual(ui.assigned, ['/login/']);
+});
+
+test('identity management reauthentication never opens optional enrollment', async () => {
+    const ui = page({ manageIdentity: true });
+    ui.elements.get('offerPhoneEnrollment').checked = true;
+    ui.queue(login, enrollmentOffered);
+    ui.queue(complete, { redirect_url: '/account/security/' });
+    await ui.submit('passwordForm');
+    assert.equal(ui.calls[0].body.offer_phone_enrollment, undefined);
+    assert.deepEqual(ui.calls[1].body, { remember_me: false, manage_identity: true });
+    assert.equal(ui.elements.get('phoneEnrollmentForm').hidden, true);
+    assert.deepEqual(ui.assigned, ['/account/security/']);
+});
+
+test('WhatsApp sign-up link starts the existing reverse OTP method', () => {
+    const ui = page({ whatsapp: true });
+    assert.equal(ui.elements.get('passwordForm').hidden, true);
+    assert.equal(ui.elements.get('waForm').hidden, false);
+    assert.equal(ui.elements.get('waMode').value, 'reverse');
+    assert.equal(ui.focused(), 'phone');
 });
